@@ -20,8 +20,9 @@ package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
-import bisq.trade.MuSigDisputeState;
-import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Progress;
 import org.junit.jupiter.api.Test;
 
 import java.util.HexFormat;
@@ -29,8 +30,12 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class MuSigTradeStateControllerTest {
+    private static final Optional<MuSigMediationResult> CUSTOM_PAYOUT =
+            Optional.of(createResult(MediationPayoutDistributionType.CUSTOM_PAYOUT));
+
     @Test
     void acceptanceStartsUnavailable() {
         MuSigTradeStateModel model = new MuSigTradeStateModel();
@@ -44,81 +49,111 @@ class MuSigTradeStateControllerTest {
     @Test
     void acceptanceIsAvailableOnlyInTheDepositConfirmedSigningWindow() {
         MuSigTradeStateModel model = createEligibleModel();
-        Set<MuSigTradeState> signingStates = Set.of(MuSigTradeState.DEPOSIT_TX_CONFIRMED,
-                MuSigTradeState.BUYER_INITIATED_PAYMENT,
-                MuSigTradeState.SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE);
+        Set<Progress> signingStates = Set.of(Progress.DEPOSIT_TX_CONFIRMED,
+                Progress.PAYMENT_INITIATED,
+                Progress.PAYMENT_INITIATED_MESSAGE_RECEIVED);
 
-        for (MuSigTradeState state : MuSigTradeState.values()) {
-            model.getTradeState().set(state);
+        for (Progress progress : Progress.values()) {
+            model.getProgress().set(progress);
             MuSigTradeStateController.updateMediationResultControls(model);
 
             assertThat(model.getMediationResultAcceptanceAvailable().get())
-                    .as("Acceptance availability in %s", state)
-                    .isEqualTo(signingStates.contains(state));
+                    .as("Acceptance availability in %s", progress)
+                    .isEqualTo(signingStates.contains(progress));
         }
     }
 
     @Test
-    void acceptanceRequiresClosedMediation() {
+    void decidingRequiresClosedMediation() {
         MuSigTradeStateModel model = createEligibleModel();
 
-        for (MuSigDisputeState state : MuSigDisputeState.values()) {
-            model.getDisputeState().set(state);
-            MuSigTradeStateController.updateMediationResultControls(model);
+        for (Mediation.Status status : Mediation.Status.values()) {
+            setMediation(model, status, CUSTOM_PAYOUT, Mediation.Decision.NONE, Mediation.Decision.NONE);
 
-            assertThat(model.getMediationResultAcceptanceAvailable().get())
-                    .as("Acceptance availability in %s", state)
-                    .isEqualTo(state == MuSigDisputeState.MEDIATION_CLOSED);
+            assertDecision(model, status == Mediation.Status.CLOSED, status == Mediation.Status.CLOSED, status);
         }
     }
 
     @Test
-    void acceptanceRequiresAResultOtherThanNoPayout() {
+    void decidingRequiresMediation() {
         MuSigTradeStateModel model = createEligibleModel();
-        model.getMediationResult().set(null);
+
+        model.getMediation().set(Optional.empty());
         MuSigTradeStateController.updateMediationResultControls(model);
 
-        assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
-
-        model.getMediationResult().set(createResult(MediationPayoutDistributionType.NO_PAYOUT));
-        MuSigTradeStateController.updateMediationResultControls(model);
-
-        assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
-
-        model.getMediationResult().set(createResult(MediationPayoutDistributionType.CUSTOM_PAYOUT));
-        MuSigTradeStateController.updateMediationResultControls(model);
-
-        assertThat(model.getMediationResultAcceptanceAvailable().get()).isTrue();
+        assertDecision(model, false, false, "no mediation");
     }
 
     @Test
-    void localDecisionPreventsAcceptance() {
+    void decidingRequiresAResultOtherThanNoPayout() {
         MuSigTradeStateModel model = createEligibleModel();
-        model.getMyMediationResultDecisionMade().set(true);
 
-        MuSigTradeStateController.updateMediationResultControls(model);
+        setMediation(model, Mediation.Status.CLOSED,
+                Optional.empty(),
+                Mediation.Decision.NONE, Mediation.Decision.NONE);
+        assertDecision(model, false, false, "no result");
 
-        assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
+        setMediation(model, Mediation.Status.CLOSED,
+                Optional.of(createResult(MediationPayoutDistributionType.NO_PAYOUT)),
+                Mediation.Decision.NONE, Mediation.Decision.NONE);
+        assertDecision(model, false, false, "no payout");
+
+        setMediation(model, Mediation.Status.CLOSED, CUSTOM_PAYOUT, Mediation.Decision.NONE, Mediation.Decision.NONE);
+        assertDecision(model, true, true, "custom payout");
     }
 
     @Test
-    void peerRejectionPreventsAcceptance() {
+    void aLocalDecisionPreventsAnotherOne() {
         MuSigTradeStateModel model = createEligibleModel();
-        model.getPeerMediationResultRejected().set(true);
 
-        MuSigTradeStateController.updateMediationResultControls(model);
+        for (Mediation.Decision decision : Mediation.Decision.values()) {
+            setMediation(model, Mediation.Status.CLOSED, CUSTOM_PAYOUT, decision, Mediation.Decision.NONE);
 
-        assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
+            boolean undecided = decision == Mediation.Decision.NONE;
+            assertDecision(model, undecided, undecided, decision);
+        }
+    }
+
+    @Test
+    void aRejectedOrFailedPeerDecisionPreventsOnlyAcceptance() {
+        MuSigTradeStateModel model = createEligibleModel();
+
+        for (Mediation.Decision decision : Mediation.Decision.values()) {
+            setMediation(model, Mediation.Status.CLOSED, CUSTOM_PAYOUT, Mediation.Decision.NONE, decision);
+
+            boolean acceptable = decision == Mediation.Decision.NONE || decision == Mediation.Decision.ACCEPTED;
+            assertDecision(model, true, acceptable, decision);
+        }
     }
 
     private static MuSigTradeStateModel createEligibleModel() {
         MuSigTradeStateModel model = new MuSigTradeStateModel();
-        model.getTradeState().set(MuSigTradeState.DEPOSIT_TX_CONFIRMED);
-        model.getDisputeState().set(MuSigDisputeState.MEDIATION_CLOSED);
-        model.getMediationResult().set(createResult(MediationPayoutDistributionType.CUSTOM_PAYOUT));
-        MuSigTradeStateController.updateMediationResultControls(model);
-        assertThat(model.getMediationResultAcceptanceAvailable().get()).isTrue();
+        model.getTrade().set(mock(MuSigTradeReadModel.class));
+        model.getProgress().set(Progress.DEPOSIT_TX_CONFIRMED);
+        setMediation(model, Mediation.Status.CLOSED, CUSTOM_PAYOUT, Mediation.Decision.NONE, Mediation.Decision.NONE);
+        assertDecision(model, true, true, "eligible");
         return model;
+    }
+
+    private static void setMediation(MuSigTradeStateModel model,
+                                     Mediation.Status status,
+                                     Optional<MuSigMediationResult> result,
+                                     Mediation.Decision myDecision,
+                                     Mediation.Decision peerDecision) {
+        model.getMediation().set(Optional.of(new Mediation(status, result, myDecision, peerDecision)));
+        MuSigTradeStateController.updateMediationResultControls(model);
+    }
+
+    private static void assertDecision(MuSigTradeStateModel model,
+                                       boolean canDecide,
+                                       boolean canAccept,
+                                       Object description) {
+        assertThat(model.getShowMediationResultDecisionButtons().get())
+                .as("Decision buttons with %s", description)
+                .isEqualTo(canDecide);
+        assertThat(model.getMediationResultAcceptanceAvailable().get())
+                .as("Acceptance availability with %s", description)
+                .isEqualTo(canAccept);
     }
 
     private static MuSigMediationResult createResult(MediationPayoutDistributionType distributionType) {

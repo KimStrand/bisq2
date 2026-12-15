@@ -17,10 +17,14 @@
 
 package bisq.desktop.common.utils;
 
+import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.trade.TradeActionNotAppliedException;
 import bisq.trade.TradeRestrictedException;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public final class TradeExceptionHandler {
     private TradeExceptionHandler() {
@@ -38,6 +42,31 @@ public final class TradeExceptionHandler {
             new Popup().warning(Res.get("trade.error.actionNotApplied")).show();
             return false;
         }
+    }
+
+    /**
+     * The asynchronous form of {@link #run}: shows the same popups when the action fails, and any other failure as
+     * an error. The returned future completes with whether the action succeeded. It never completes exceptionally.
+     */
+    public static CompletableFuture<Boolean> handle(CompletableFuture<?> tradeAction) {
+        return tradeAction.handle((result, failure) -> {
+            if (failure == null) {
+                return true;
+            }
+            Throwable cause = failure instanceof CompletionException && failure.getCause() != null
+                    ? failure.getCause()
+                    : failure;
+            UIThread.run(() -> {
+                if (cause instanceof TradeRestrictedException restricted) {
+                    new Popup().warning(localizedMessage(restricted)).show();
+                } else if (cause instanceof TradeActionNotAppliedException) {
+                    new Popup().warning(Res.get("trade.error.actionNotApplied")).show();
+                } else {
+                    new Popup().error(cause).show();
+                }
+            });
+            return false;
+        });
     }
 
     /**

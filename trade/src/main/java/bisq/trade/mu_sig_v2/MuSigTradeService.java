@@ -38,8 +38,10 @@ import bisq.common.timer.SystemClock;
 import bisq.common.util.StringUtils;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.network.NetworkService;
+import bisq.network.identity.NetworkId;
 import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.network.p2p.services.confidential.ConfidentialMessageService;
+import bisq.offer.mu_sig.MuSigOffer;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceClient;
@@ -48,13 +50,16 @@ import bisq.support.mediation.mu_sig.MuSigMediationClosedMessage;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.ServiceProvider;
 import bisq.trade.TradeRestrictedException;
+import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
+import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig_v2.protocol.MuSigFailureCategory;
 import bisq.trade.mu_sig_v2.protocol.MuSigProtocol.Flow;
 import bisq.trade.mu_sig_v2.protocol.MuSigProtocolException;
 import bisq.trade.mu_sig_v2.protocol.MuSigTradeProcessor;
+import bisq.trade.mu_sig_v2.protocol.MuSigTradeState;
 import bisq.trade.mu_sig_v2.protocol.MuSigV2Trade;
 import bisq.trade.mu_sig_v2.protocol.events.TradeArchivedEvent;
 import bisq.trade.mu_sig_v2.protocol.events.blockchain.DepositConfirmationSkippedEvent;
@@ -106,7 +111,6 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
 
     // Service dependencies
     private final ServiceProvider serviceProvider;
-    @Getter
     private final MusigGrpcClient musigGrpcClient;
     private final NetworkService networkService;
     private final Clock clock;
@@ -132,6 +136,12 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
     // Read models
     private final MuSigTradeReadModelStore readModelStore = new MuSigTradeReadModelStore();
 
+    // V2 uses only the selection of these two V1 classes.
+    @Getter
+    private final MuSigTraderMediationService muSigTraderMediationService;
+    @Getter
+    private final MuSigTraderArbitrationService muSigTraderArbitrationService;
+
     // Service lifecycle
     private final Object lock = new Object();
     private final CompletableFuture<Boolean> initialization = new CompletableFuture<>();
@@ -146,14 +156,22 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
     // Construction
     /* --------------------------------------------------------------------- */
 
-    public MuSigTradeService(ServiceProvider serviceProvider,
-                             MusigGrpcClient musigGrpcClient,
+    public MuSigTradeService(bisq.trade.mu_sig.MuSigTradeService.Config config,
+                             ServiceProvider serviceProvider,
                              AppType appType) {
         this(serviceProvider,
-                musigGrpcClient,
+                new MusigGrpcClient(config.getHost(), config.getPort()),
                 appType,
                 new SystemClock(),
-                ExecutorFactory.newSingleThreadScheduledExecutor("MuSigTradeServiceV2-timers"));
+                ExecutorFactory.newSingleThreadScheduledExecutor("MuSigTradeServiceV2-timers"),
+                new MuSigTraderMediationService(serviceProvider.getNetworkService(),
+                        serviceProvider.getChatService(),
+                        serviceProvider.getUserService(),
+                        serviceProvider.getBondedRolesService()),
+                new MuSigTraderArbitrationService(serviceProvider.getNetworkService(),
+                        serviceProvider.getChatService(),
+                        serviceProvider.getUserService(),
+                        serviceProvider.getBondedRolesService()));
     }
 
     @VisibleForTesting
@@ -161,11 +179,15 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
                       MusigGrpcClient musigGrpcClient,
                       AppType appType,
                       Clock clock,
-                      ScheduledExecutorService timerExecutor) {
+                      ScheduledExecutorService timerExecutor,
+                      MuSigTraderMediationService muSigTraderMediationService,
+                      MuSigTraderArbitrationService muSigTraderArbitrationService) {
         this.timerExecutor = timerExecutor;
         this.serviceProvider = serviceProvider;
         this.musigGrpcClient = musigGrpcClient;
         this.clock = clock;
+        this.muSigTraderMediationService = muSigTraderMediationService;
+        this.muSigTraderArbitrationService = muSigTraderArbitrationService;
         executor = createWorkerPool();
 
         persistence = serviceProvider.getPersistenceService().getOrCreatePersistence(
@@ -200,7 +222,9 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
         MuSigTradeInitializer tradeInitializer = new MuSigTradeInitializer(
                 serviceProvider,
                 inputPolicy,
-                messageSender);
+                messageSender,
+                muSigTraderMediationService,
+                muSigTraderArbitrationService);
 
         ProcessingLaneDefinition<StateMachineSnapshot<MuSigV2Trade<?>, Flow>, Event> laneDefinition =
                 createLaneDefinition(tradeInitializer);
@@ -209,8 +233,13 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
                         serviceProvider.getSettingsService());
         MuSigPeerContactAddition peerContactAddition =
                 new MuSigPeerContactAddition(serviceProvider.getSettingsService(), userService);
-        MuSigTradeUpdateListener updateListener =
-                new MuSigTradeUpdateListener(readModelStore, takenOfferRemoval, peerContactAddition);
+        MuSigArchivedTradeChatLeave archivedTradeChatLeave =
+                new MuSigArchivedTradeChatLeave(serviceProvider.getChatService().getMuSigOpenTradeChannelService(),
+                        serviceProvider.getChatService().getLeavePrivateChatManager());
+        MuSigTradeUpdateListener updateListener = new MuSigTradeUpdateListener(readModelStore,
+                takenOfferRemoval,
+                peerContactAddition,
+                archivedTradeChatLeave);
 
         router = new LaneRouter<>(
                 inputPolicy,
@@ -255,6 +284,16 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
             router.restore(checkpoints);
             initialized = true;
             recovery = new CompletableFuture<>();
+            try {
+                // The handlers and the deposit observer call the backend, so its client starts before the lanes
+                // recover. The start only builds the channel and completes at once. Under the lock, a concurrent
+                // shutdown cannot close the client before it is open.
+                checkState(musigGrpcClient.initialize().join(), "The MuSig backend client did not start");
+            } catch (RuntimeException failure) {
+                recovery.completeExceptionally(failure);
+                initialization.completeExceptionally(failure);
+                return initialization.copy();
+            }
         }
         try {
             router.start().whenComplete((ignored, failure) -> {
@@ -308,9 +347,12 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
                     executor.close();
                     timerExecutor.close();
                 })
-                .whenComplete((ignored, failure) -> {
+                // The client closes only after all accepted work has finished. After a failed drain it stays open,
+                // because work which did not finish may still call the backend.
+                .thenCompose(ignored -> musigGrpcClient.shutdown())
+                .whenComplete((result, failure) -> {
                     if (failure == null) {
-                        stopped.complete(true);
+                        stopped.complete(result);
                     } else {
                         stopped.completeExceptionally(failure);
                     }
@@ -448,6 +490,23 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
         return readModelStore.get(tradeId);
     }
 
+    /** The read model of the trade, if the trade exists and is not archived. */
+    public Optional<MuSigTradeReadModel> findOpenTrade(String tradeId) {
+        return readModelStore.find(tradeId).filter(readModel -> !readModel.isArchived());
+    }
+
+    /**
+     * Whether this taker has a trade for the offer which is not archived. Open and failed trades count. Taking the
+     * offer again is allowed; the take offer screen asks first.
+     */
+    public boolean wasOfferAlreadyTaken(MuSigOffer offer, NetworkId takerNetworkId) {
+        return readModelStore.getAll().values().stream()
+                .filter(readModel -> !readModel.isArchived())
+                .map(MuSigTradeReadModel::getContract)
+                .anyMatch(contract -> contract.getOffer().getId().equals(offer.getId()) &&
+                        contract.getTaker().getNetworkId().getId().equals(takerNetworkId.getId()));
+    }
+
     /**
      * Observers receive existing models when subscribing and new models for taker, maker and restored trades.
      * Later state changes use each model's observables. Notifications run on the publishing thread and do not
@@ -516,6 +575,11 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
      * Required setup for new and restored trades; the lane publishes failures and successful recovery.
      */
     private void setupTrade(MuSigV2Trade<?> trade) {
+        // An archived trade has no chat (MuSigArchivedTradeChatLeave). Creating the chat again would make every start
+        // leave it again and send another leave message.
+        if (trade.getState() instanceof MuSigTradeState.Historical) {
+            return;
+        }
         try {
             MuSigContract contract = trade.getContract();
             tradeChatService.ensureChannel(trade.getId(),

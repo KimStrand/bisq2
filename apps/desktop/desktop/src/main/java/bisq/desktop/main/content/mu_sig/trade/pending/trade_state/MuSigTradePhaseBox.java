@@ -18,7 +18,6 @@
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 
 import bisq.account.payment_method.TradeDuration;
-import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.common.data.Triple;
 import bisq.common.market.Market;
@@ -35,8 +34,9 @@ import bisq.desktop.components.controls.BisqMenuItem;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.TimeFormatter;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
+import bisq.trade.mu_sig_v2.MuSigTradeService;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.DoubleProperty;
 import javafx.beans.property.IntegerProperty;
@@ -79,7 +79,7 @@ class MuSigTradePhaseBox {
         controller.setSelectedChannel(channel);
     }
 
-    void setMuSigTrade(MuSigTrade trade) {
+    void setMuSigTrade(MuSigTradeReadModel trade) {
         controller.setMuSigTrade(trade);
     }
 
@@ -96,10 +96,10 @@ class MuSigTradePhaseBox {
         @Getter
         private final View view;
         private final MuSigTradeService tradeService;
-        private Pin muSigTradeStatePin, disputeAgentTypePin, secondTickPin;
+        private Pin muSigTradeStatePin, mediationPin, secondTickPin;
 
         private Controller(ServiceProvider serviceProvider) {
-            tradeService = serviceProvider.getTradeService().getMuSigTradeService();
+            tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
 
             model = new Model();
             view = new View(model, this);
@@ -107,24 +107,17 @@ class MuSigTradePhaseBox {
 
         private void setSelectedChannel(@Nullable MuSigOpenTradeChannel channel) {
             model.setSelectedChannel(channel);
-            if (disputeAgentTypePin != null) {
-                disputeAgentTypePin.unbind();
-                disputeAgentTypePin = null;
-            }
-            if (channel != null) {
-                disputeAgentTypePin = channel.disputeAgentTypeObservable().addObserver(disputeAgentType -> {
-                    if (disputeAgentType != null) {
-                        model.getIsInMediation().set(disputeAgentType == MuSigDisputeAgentType.MEDIATOR);
-                    }
-                });
-            }
         }
 
-        private void setMuSigTrade(MuSigTrade trade) {
+        private void setMuSigTrade(MuSigTradeReadModel trade) {
             model.setTrade(trade);
             if (muSigTradeStatePin != null) {
                 muSigTradeStatePin.unbind();
                 muSigTradeStatePin = null;
+            }
+            if (mediationPin != null) {
+                mediationPin.unbind();
+                mediationPin = null;
             }
             if (trade == null) {
                 return;
@@ -159,34 +152,34 @@ class MuSigTradePhaseBox {
             model.getPhase3Info().set(phase3);
             model.getPhase4Info().set(Res.get("muSig.trade.state.progress.phase4").toUpperCase());
 
-            muSigTradeStatePin = trade.tradeStateObservable().addObserver(state -> UIThread.run(() -> {
-                model.getRequestMediationButtonVisible().set(!state.isFinalState());
+            mediationPin = trade.mediationObservable().addObserver(mediation -> UIThread.run(() -> {
+                // Ignore a queued update of a trade which is no longer selected.
+                if (model.getTrade() == trade) {
+                    model.getIsInMediation().set(mediation.filter(Mediation::isRequested).isPresent());
+                }
+            }));
 
-                switch (state) {
+            muSigTradeStatePin = trade.progressObservable().addObserver(progress -> UIThread.run(() -> {
+                model.getRequestMediationButtonVisible().set(progress.allowsMediationRequest());
+
+                switch (progress) {
                     case INIT,
-                         TAKER_INITIALIZED_TRADE,
-                         MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
-                         TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
-                         MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
-                         TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
-                         MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
-                         TAKER_RECEIVED_ACCOUNT_PAYLOAD -> {
+                         DEPOSIT_TX_SETUP,
+                         DEPOSIT_TX_PUBLISHED,
+                         ACCOUNT_PAYLOAD_RECEIVED -> {
                         model.getPhaseIndex().set(0);
                     }
                     case DEPOSIT_TX_CONFIRMED -> {
                         model.getPhaseIndex().set(1);
                     }
-                    case BUYER_INITIATED_PAYMENT -> {
+                    case PAYMENT_INITIATED -> {
                         model.getPhaseIndex().set(2);
                     }
-                    case SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
-                         SELLER_CONFIRMED_PAYMENT_RECEIPT -> {
+                    case PAYMENT_INITIATED_MESSAGE_RECEIVED,
+                         PAYMENT_RECEIPT_CONFIRMED -> {
                         model.getPhaseIndex().set(2);
                     }
-                    case BUYER_CLOSED_TRADE,
-                         SELLER_CLOSED_TRADE,
-                         BUYER_FORCE_CLOSED_TRADE,
-                         SELLER_FORCE_CLOSED_TRADE -> {
+                    case CLOSED -> {
                         model.getPhaseIndex().set(3);
                     }
                 }
@@ -212,9 +205,9 @@ class MuSigTradePhaseBox {
 
         @Override
         public void onDeactivate() {
-            if (disputeAgentTypePin != null) {
-                disputeAgentTypePin.unbind();
-                disputeAgentTypePin = null;
+            if (mediationPin != null) {
+                mediationPin.unbind();
+                mediationPin = null;
             }
 
             if (muSigTradeStatePin != null) {
@@ -245,7 +238,7 @@ class MuSigTradePhaseBox {
         @Setter
         private MuSigOpenTradeChannel selectedChannel;
         @Setter
-        private MuSigTrade trade;
+        private MuSigTradeReadModel trade;
         private final BooleanProperty requestMediationButtonVisible = new SimpleBooleanProperty();
         private final BooleanProperty isInMediation = new SimpleBooleanProperty();
         private final IntegerProperty phaseIndex = new SimpleIntegerProperty();

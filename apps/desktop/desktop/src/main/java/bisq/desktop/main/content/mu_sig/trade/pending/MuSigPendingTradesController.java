@@ -37,8 +37,8 @@ import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigTradeStat
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.MuSigTradeService;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationService;
 import javafx.stage.Stage;
@@ -65,7 +65,7 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
         super(serviceProvider, ChatChannelDomain.MU_SIG_OPEN_TRADES, NavigationTarget.MU_SIG_OPEN_TRADES);
 
         channelService = chatService.getMuSigOpenTradeChannelService();
-        tradeService = serviceProvider.getTradeService().getMuSigTradeService();
+        tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
         settingsService = serviceProvider.getSettingsService();
         reputationService = serviceProvider.getUserService().getReputationService();
         chatNotificationService = serviceProvider.getChatService().getChatNotificationService();
@@ -98,9 +98,9 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
     public void onActivate() {
         model.getFilteredList().setPredicate(e -> false);
 
-        tradesPin = tradeService.getTradeById().addObserver(new HashMapObserver<>() {
+        tradesPin = tradeService.getTradeReadModels().addObserver(new HashMapObserver<>() {
             @Override
-            public void put(String key, MuSigTrade trade) {
+            public void put(String key, MuSigTradeReadModel trade) {
                 handleTradeAdded(trade);
             }
 
@@ -234,13 +234,16 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
     }
 
     // Trade
-    private void handleTradeAdded(MuSigTrade trade) {
+    private void handleTradeAdded(MuSigTradeReadModel trade) {
+        if (trade.isArchived()) {
+            return;
+        }
         channelService.findChannelByTradeId(trade.getId())
                 .ifPresentOrElse(channel -> handleTradeAndChannelAdded(trade, channel),
                         () -> log.warn("Trade with id {} was added but associated channel is not found.", trade.getId()));
     }
 
-    private void handleTradeRemoved(MuSigTrade trade) {
+    private void handleTradeRemoved(MuSigTradeReadModel trade) {
         String tradeId = trade.getId();
         channelService.findChannelByTradeId(tradeId)
                 .ifPresentOrElse(channel -> handleTradeAndChannelRemoved(trade),
@@ -279,7 +282,7 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
                             } else {
                                 log.warn("Channel with tradeId {} was removed but associated trade is not found but we still have the listItem with that trade. " +
                                         "We call handleTradeAndChannelRemoved.", tradeId);
-                                handleTradeAndChannelRemoved(listItem.get().getTrade());
+                                handleTradeAndChannelRemoved(listItem.get().getTradeReadModel());
                             }
                         });
     }
@@ -289,7 +292,7 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
     }
 
     // TradeAndChannel
-    private void handleTradeAndChannelAdded(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+    private void handleTradeAndChannelAdded(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
         UIThread.run(() -> {
             if (findListItem(trade).isPresent()) {
                 log.debug("We got called handleTradeAndChannelAdded but we have that trade list item already. " +
@@ -320,7 +323,7 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
         });
     }
 
-    private void handleTradeAndChannelRemoved(MuSigTrade trade) {
+    private void handleTradeAndChannelRemoved(MuSigTradeReadModel trade) {
         UIThread.run(() -> {
             String tradeId = trade.getId();
             if (findListItem(trade).isEmpty()) {
@@ -389,13 +392,13 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
         });
     }
 
-    private Optional<MuSigPendingTradeListItem> findListItem(MuSigTrade trade) {
+    private Optional<MuSigPendingTradeListItem> findListItem(MuSigTradeReadModel trade) {
         return findListItem(trade.getId());
     }
 
     private Optional<MuSigPendingTradeListItem> findListItem(String tradeId) {
         return model.getListItems().stream()
-                .filter(item -> item.getTrade().getId().equals(tradeId))
+                .filter(item -> item.getTradeReadModel().getId().equals(tradeId))
                 .findAny();
     }
 

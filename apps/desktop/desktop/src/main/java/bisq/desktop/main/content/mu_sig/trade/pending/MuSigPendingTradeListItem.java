@@ -29,9 +29,9 @@ import bisq.desktop.common.threading.UIThread;
 import bisq.desktop.components.table.DateTableItem;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.presentation.formatters.DateFormatter;
-import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeFormatter;
 import bisq.trade.mu_sig.MuSigTradeUtils;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import bisq.user.reputation.ReputationScore;
@@ -49,7 +49,7 @@ class MuSigPendingTradeListItem implements DateTableItem {
     @EqualsAndHashCode.Include
     private final MuSigOpenTradeChannel channel;
     @EqualsAndHashCode.Include
-    private final MuSigTrade trade;
+    private final MuSigTradeReadModel tradeReadModel;
 
     private final UserProfile myUserProfile, peersUserProfile;
     private final String offerId, tradeId, shortTradeId, myUserName, directionalTitle, peersUserName, dateString, timeString,
@@ -69,40 +69,40 @@ class MuSigPendingTradeListItem implements DateTableItem {
     private boolean isInMediation;
 
     public MuSigPendingTradeListItem(MuSigOpenTradeChannel channel,
-                                     MuSigTrade trade,
+                                     MuSigTradeReadModel tradeReadModel,
                                      ReputationService reputationService,
                                      ChatNotificationService chatNotificationService,
                                      UserProfileService userProfileService) {
         this.channel = channel;
-        this.trade = trade;
+        this.tradeReadModel = tradeReadModel;
 
         myUserProfile = userProfileService.getManagedUserProfile(channel.getMyUserIdentity().getUserProfile());
         peersUserProfile = userProfileService.getManagedUserProfile(channel.getPeer());
         this.chatNotificationService = chatNotificationService;
         peersUserName = peersUserProfile.getUserName();
         myUserName = channel.getMyUserIdentity().getUserName();
-        directionalTitle = MuSigTradeFormatter.getDirectionalTitle(trade);
-        offerId = trade.getContract().getOffer().getId();
-        this.tradeId = trade.getId();
-        shortTradeId = trade.getShortId();
+        directionalTitle = MuSigTradeFormatter.getDirectionalTitle(tradeReadModel.getMyDisplayDirection());
+        MuSigContract contract = tradeReadModel.getContract();
+        offerId = tradeReadModel.getOffer().getId();
+        this.tradeId = tradeReadModel.getId();
+        shortTradeId = tradeReadModel.getShortId();
 
-        MuSigContract contract = trade.getContract();
         date = contract.getTakeOfferDate();
         dateString = DateFormatter.formatDate(date);
         timeString = DateFormatter.formatTime(date);
-        market = trade.getOffer().getMarket().toString();
-        price = MuSigTradeUtils.getPriceQuote(trade).getValue();
-        priceString = MuSigTradeFormatter.formatPriceWithCode(trade);
+        market = tradeReadModel.getOffer().getMarket().toString();
+        price = MuSigTradeUtils.getPriceQuote(contract).getValue();
+        priceString = MuSigTradeFormatter.formatPriceWithCode(contract);
         btcAmount = contract.getBtcSideAmount();
-        btcAmountString = MuSigTradeFormatter.formatBtcSideAmount(trade);
+        btcAmountString = MuSigTradeFormatter.formatBtcSideAmount(contract);
         nonBtcAmount = contract.getNonBtcSideAmount();
-        nonBtcAmountString = AmountFormatter.formatAmountWithCode(MuSigTradeUtils.getNonBtcSideMonetary(trade), true);
+        nonBtcAmountString = AmountFormatter.formatAmountWithCode(MuSigTradeUtils.getNonBtcSideMonetary(contract), true);
         basePaymentRail = contract.getBaseSidePaymentMethodSpec().getPaymentMethod().getPaymentRail();
         quotePaymentRail = contract.getQuoteSidePaymentMethodSpec().getPaymentMethod().getPaymentRail();
         paymentMethodDisplayName = contract.getNonBtcSidePaymentMethodSpec().getShortDisplayString();
         paymentMethod = contract.getNonBtcSidePaymentMethodSpec().getPaymentMethod();
 
-        myRole = MuSigTradeFormatter.getMakerTakerRole(trade);
+        myRole = MuSigTradeFormatter.getMakerTakerRole(tradeReadModel.getMyRole().isMaker());
         peersReputationScore = reputationService.getReputationScore(peersUserProfile);
 
         chatNotificationService.getNotConsumedNotifications().forEach(this::handleNotification);

@@ -26,9 +26,9 @@ import bisq.desktop.components.controls.BitcoinAmountDisplay;
 import bisq.desktop.main.content.components.UserProfileDisplay;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradeUtils;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.MuSigTradeService;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationScore;
@@ -83,7 +83,7 @@ public class MuSigTradeDataHeader {
 
         private Controller(ServiceProvider serviceProvider, String peerDescription) {
             userIdentityService = serviceProvider.getUserService().getUserIdentityService();
-            muSigTradeService = serviceProvider.getTradeService().getMuSigTradeService();
+            muSigTradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
             reputationService = serviceProvider.getUserService().getReputationService();
 
             model = new Model(peerDescription);
@@ -100,12 +100,12 @@ public class MuSigTradeDataHeader {
                 if (channel == null) {
                     return;
                 }
-                Optional<MuSigTrade> optionalMuSigTrade = muSigTradeService.findOpenTrade(channel.getTradeId());
+                Optional<MuSigTradeReadModel> optionalMuSigTrade = muSigTradeService.findOpenTrade(channel.getTradeId());
                 if (optionalMuSigTrade.isEmpty()) {
                     return;
                 }
 
-                MuSigTrade trade = optionalMuSigTrade.get();
+                MuSigTradeReadModel trade = optionalMuSigTrade.get();
                 model.getTrade().set(trade);
 
                 UserProfile peerUserProfile = channel.getPeer();
@@ -113,9 +113,9 @@ public class MuSigTradeDataHeader {
                 model.getPeersUserProfile().set(peerUserProfile);
                 model.getTradeId().set(trade.getShortId());
 
-                Monetary baseAmount = MuSigTradeUtils.getBaseSideMonetary(trade);
+                Monetary baseAmount = MuSigTradeUtils.getBaseSideMonetary(trade.getContract());
                 String baseAmountString = AmountFormatter.formatBaseAmount(baseAmount);
-                Monetary quoteAmount = MuSigTradeUtils.getQuoteSideMonetary(trade);
+                Monetary quoteAmount = MuSigTradeUtils.getQuoteSideMonetary(trade.getContract());
                 String quoteAmountString = AmountFormatter.formatQuoteAmount(quoteAmount);
                 if (trade.isSellerInDisplayContext()) {
                     model.getDirection().set(Res.get("offer.sell").toUpperCase());
@@ -149,7 +149,7 @@ public class MuSigTradeDataHeader {
         private final String peerDescription;
 
         private final ObjectProperty<MuSigOpenTradeChannel> channel = new SimpleObjectProperty<>();
-        private final ObjectProperty<MuSigTrade> trade = new SimpleObjectProperty<>();
+        private final ObjectProperty<MuSigTradeReadModel> trade = new SimpleObjectProperty<>();
         private final ObjectProperty<UserProfile> peersUserProfile = new SimpleObjectProperty<>();
         private final ObjectProperty<ReputationScore> reputationScore = new SimpleObjectProperty<>();
         private final StringProperty direction = new SimpleStringProperty();

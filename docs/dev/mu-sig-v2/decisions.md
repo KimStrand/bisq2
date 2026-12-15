@@ -7,12 +7,16 @@ The [todo list](todo.md) holds the open work, including the limits which are acc
 
 ## Design decisions
 
-- **V1 code stays unchanged.** V2 calls V1 classes but does not change what V1 does, except for the next two
+- **V1 code stays unchanged.** V2 calls V1 classes but does not change what V1 does, except for the next three
   entries. Four additions exist which no V1 code calls: `MuSigContractVerifier.verifyPeerAccountPayload`,
   `NonceSharesRequestUtil.createRequest`, the interface `Event` on `TradeMessage` and on the three messages of
   the mediator (so that these messages can be inputs of the V2 rule tables), and
-  `MuSigOpenTradeChannelService.addLocalTradeLogMessage` in the chat module. V2 gets its own backend client and
-  manages its start and shutdown; the shared `ServiceProvider` and the V1 lifecycle stay as they are.
+  `MuSigOpenTradeChannelService.addLocalTradeLogMessage` in the chat module.
+- **The application starts V2 and no longer starts V1.** Both listen to the same messages with the same protocol
+  version, so both would answer one take offer request. `TradeService` creates both trade services, and
+  `initializeMuSigTradeService` and `shutdownMuSigTradeService` start and stop V2. V1 is still created, because V2
+  shares classes with it. As in V1, the V2 trade service creates, starts and stops its own backend client. V1 is
+  removed when no screen reads it any more.
 - **The mediator and the arbitrator check a dispute request more strictly.** This also affects V1 trades. Both
   compare the parties of a request with the contract by key, not by the whole network ID. Both ignore a request
   in which requester and peer are one profile, or in which a trader has the key of the mediator or arbitrator.
@@ -121,4 +125,4 @@ The [todo list](todo.md) holds the open work, including the limits which are acc
 | Chat channel of a new trade | The maker does not start a new trade if a chat channel with its trade ID exists already. V1 MuSig takes such a channel as the chat of the trade. A channel which appears between this check and the chat setup is still taken; see the [todo list](todo.md). |
 | Chat channel of the maker | The setup of every trade creates its chat channel before the first handler runs, because the message and the log line of that handler need it. V1's maker creates the channel after the first handler has verified the take offer request. A failed first step leaves an empty channel. |
 | Contact list entry | Both roles add the peer to the contact list when the first step of a new trade has succeeded. V1's maker does the same. V1's taker adds the peer when it creates the trade. |
-| Closing a trade | Archiving keeps the trade as a historical record, with its data. V1 removes the trade from the store, and its code calls that temporary. |
+| Closing a trade | Archiving keeps the trade as a historical record, with its data. V1 removes the trade from the store, and its code calls that temporary. As in V1, the trader then leaves the trade chat; V2 does it for every archived trade, also after a restart, and V1 in its facade. |

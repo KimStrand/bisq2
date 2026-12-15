@@ -443,9 +443,9 @@ class MuSigTradeRestrictionPairTest extends MuSigTradeServicePairFixture {
         var pending = taker.service.initializeTrade(command);
         try {
             assertTrue(admitting.await(15, TimeUnit.SECONDS));
-            when(taker.services.getMuSigTradeService().getMuSigTraderMediationService()
+            when(taker.mediationService
                     .selectMediator(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
-            when(taker.services.getMuSigTradeService().getMuSigTraderArbitrationService()
+            when(taker.arbitrationService
                     .selectArbitrator(anyString(), anyString(), anyString(), any())).thenReturn(Optional.empty());
             when(taker.services.getBondedRolesService().getMarketPriceService().findMarketPrice(any()))
                     .thenReturn(Optional.empty());
@@ -456,9 +456,9 @@ class MuSigTradeRestrictionPairTest extends MuSigTradeServicePairFixture {
 
         assertEquals(contract, taker.saved().trade().getContract());
         assertEquals(contract, sent(SetupTradeMessage_A.class).getContract());
-        verify(taker.services.getMuSigTradeService().getMuSigTraderMediationService(), never())
+        verify(taker.mediationService, never())
                 .selectMediator(anyString(), anyString(), anyString());
-        verify(taker.services.getMuSigTradeService().getMuSigTraderArbitrationService(), never())
+        verify(taker.arbitrationService, never())
                 .selectArbitrator(anyString(), anyString(), anyString(), any());
         verify(taker.services.getBondedRolesService().getMarketPriceService(), never()).findMarketPrice(any());
     }

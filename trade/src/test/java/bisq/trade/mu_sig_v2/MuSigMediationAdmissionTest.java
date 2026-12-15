@@ -99,7 +99,7 @@ import static org.mockito.Mockito.when;
 
 class MuSigMediationAdmissionTest {
     private final Clock clock = () -> 1_750_000_000_000L;
-    private final MusigGrpcClient grpcClient = mock(MusigGrpcClient.class, RETURNS_DEEP_STUBS);
+    private final MusigGrpcClient grpcClient = MuSigTradeServiceTestSupport.startableClient(mock(MusigGrpcClient.class, RETURNS_DEEP_STUBS));
     private final ServiceProvider services = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);
     private final MuSigContract contract = mock(MuSigContract.class, RETURNS_DEEP_STUBS);
     private final Identity identity = mock(Identity.class);

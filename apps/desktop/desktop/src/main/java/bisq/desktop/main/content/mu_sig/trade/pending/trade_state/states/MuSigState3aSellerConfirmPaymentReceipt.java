@@ -27,7 +27,7 @@ import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.WrappingText;
 import bisq.i18n.Res;
-import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.layout.VBox;
@@ -42,7 +42,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
     private final Controller controller;
 
     public MuSigState3aSellerConfirmPaymentReceipt(ServiceProvider serviceProvider,
-                                                   MuSigTrade trade,
+                                                   MuSigTradeReadModel trade,
                                                    MuSigOpenTradeChannel channel) {
         controller = new Controller(serviceProvider, trade, channel);
     }
@@ -52,12 +52,12 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
     }
 
     private static class Controller extends MuSigBaseState.Controller<Model, View> {
-        private Controller(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        private Controller(ServiceProvider serviceProvider, MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
         }
 
         @Override
-        protected Model createModel(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model createModel(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             return new Model(trade, channel);
         }
 
@@ -69,12 +69,12 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         @Override
         public void onActivate() {
             super.onActivate();
-            MuSigTrade trade = model.getTrade();
+            MuSigTradeReadModel trade = model.getTrade();
 
-            Optional<AccountPayload<?>> accountPayload = trade.getMyself().getAccountPayload();
-            Optional<Account<? extends PaymentMethod<?>, ?>> account = accountService.findAccount(accountPayload.orElseThrow());
+            Optional<Account<? extends PaymentMethod<?>, ?>> account =
+                    accountService.findAccount(trade.getMyAccountPayload());
 
-            AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElseThrow();
+            AccountPayload<?> peersAccountPayload = trade.getPeerAccountPayload().orElseThrow();
             if (peersAccountPayload instanceof CryptoAssetAccountPayload cryptoAssetAccountPayload) {
                 model.setVerifyReceiptInfo(Res.get("muSig.trade.state.phase3a.verifyReceipt.account.crypto",
                         model.getNonBtcCurrencyCode(), cryptoAssetAccountPayload.getAddress()));
@@ -98,10 +98,8 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         }
 
         private void onPaymentReceiptConfirmed() {
-            if (TradeExceptionHandler.run(() -> muSigTradeService.paymentReceiptConfirmed(model.getTrade()))) {
-                sendTradeLogMessage(Res.encode("muSig.trade.state.phase3a.logMessage",
-                        model.getChannel().getMyUserIdentity().getUserName(), model.getFormattedNonBtcAmount()));
-            }
+            // The protocol sends the trade log message.
+            TradeExceptionHandler.handle(tradeService.paymentReceiptConfirmed(model.getTrade().getId()));
         }
     }
 
@@ -116,7 +114,7 @@ public class MuSigState3aSellerConfirmPaymentReceipt extends MuSigBaseState {
         @Setter
         private boolean isFiatAccount;
 
-        protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
         }
     }

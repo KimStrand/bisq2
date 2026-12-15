@@ -473,18 +473,19 @@ message MuSigV2TradeExecutionData {
   optional PartialSignatures peerPartialSignatures = 9;
   optional musigrpc.DepositPsbt myDepositPsbt = 10;
   optional musigrpc.DepositPsbt peerDepositPsbt = 11;
-  optional account.AccountPayload peerAccountPayload = 12;
-  optional musigrpc.SwapTxSignatureResponse mySwapTxSignatureResponse = 13;
-  optional common.ByteArray peersOutputPrvKeyShare = 14;
-  optional musigrpc.CloseTradeResponse myCloseTradeResponse = 15;
-  optional musigrpc.CustomPayoutPsbt myCustomPayoutPsbt = 16;
-  optional PeerCustomPayoutPsbt peerCustomPayoutPsbt = 17;
-  optional musigrpc.CustomCloseTradeResponse customCloseTradeResponse = 18;
-  optional SwapTxSignature peerSwapTxSignature = 19;
-  optional common.ByteArray peerDepositTx = 20;
-  optional MuSigV2FailureDetails myFailure = 21;
-  optional MuSigV2FailureDetails peerFailure = 22;
-  optional sint64 tradeCompletedDate = 23;
+  optional string depositTxId = 12;
+  optional account.AccountPayload peerAccountPayload = 13;
+  optional musigrpc.SwapTxSignatureResponse mySwapTxSignatureResponse = 14;
+  optional common.ByteArray peersOutputPrvKeyShare = 15;
+  optional musigrpc.CloseTradeResponse myCloseTradeResponse = 16;
+  optional musigrpc.CustomPayoutPsbt myCustomPayoutPsbt = 17;
+  optional PeerCustomPayoutPsbt peerCustomPayoutPsbt = 18;
+  optional musigrpc.CustomCloseTradeResponse customCloseTradeResponse = 19;
+  optional SwapTxSignature peerSwapTxSignature = 20;
+  optional common.ByteArray peerDepositTx = 21;
+  optional MuSigV2FailureDetails myFailure = 22;
+  optional MuSigV2FailureDetails peerFailure = 23;
+  optional sint64 tradeCompletedDate = 24;
 }
 
 // MuSig V2 mediation

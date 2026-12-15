@@ -17,13 +17,18 @@
 
 package bisq.trade.mu_sig_v2;
 
+import bisq.account.accounts.AccountPayload;
+import bisq.common.market.Market;
 import bisq.common.observable.Observable;
 import bisq.common.observable.ReadOnlyObservable;
+import bisq.contract.mu_sig.MuSigContract;
+import bisq.offer.Direction;
+import bisq.offer.mu_sig.MuSigOffer;
+import bisq.support.mediation.MediationPayoutDistributionType;
+import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.TradeRole;
 import bisq.trade.mu_sig_v2.protocol.MuSigTradeState;
 import bisq.trade.mu_sig_v2.protocol.MuSigV2FailureDetails;
-import bisq.trade.mu_sig_v2.protocol.execution.MuSigTradeExecutionState;
-import bisq.trade.mu_sig_v2.protocol.mediation.MuSigMediationState;
 import lombok.Getter;
 
 import java.util.Optional;
@@ -35,26 +40,183 @@ import java.util.Optional;
  * are cleared when that setup succeeds. Both errors are updated through the lane's snapshot publication.
  */
 public final class MuSigTradeReadModel {
+    /**
+     * Where a trade stands, for the screens. It hides the internal steps of the execution: for example, the steps
+     * which set up the deposit transaction are one value.
+     */
+    public enum Progress {
+        INIT,
+        /** The traders exchange keys, nonces and signatures for the deposit transaction. */
+        DEPOSIT_TX_SETUP,
+        /** The taker published the deposit transaction and waits for the maker's account. A maker skips this value. */
+        DEPOSIT_TX_PUBLISHED,
+        /** The peer's account matched the contract. The trade waits for the confirmation of the deposit transaction. */
+        ACCOUNT_PAYLOAD_RECEIVED,
+        DEPOSIT_TX_CONFIRMED,
+        /** The buyer started the payment. */
+        PAYMENT_INITIATED,
+        /** The seller learned that the buyer started the payment. */
+        PAYMENT_INITIATED_MESSAGE_RECEIVED,
+        /** The seller confirmed that the payment arrived. */
+        PAYMENT_RECEIPT_CONFIRMED,
+        /** The user signed a custom payout. The normal settlement is no longer available. */
+        CUSTOM_PAYOUT_SIGNED,
+        /** The trade was settled: by cooperative closure, by a custom payout or by the seller's forced closure. */
+        CLOSED,
+        /** A local step failed. */
+        FAILED,
+        /** The peer reported a failure. */
+        FAILED_AT_PEER;
+
+        /** A closed or failed trade does not change its progress any more. */
+        public boolean isFinalState() {
+            return this == CLOSED || this == FAILED || this == FAILED_AT_PEER;
+        }
+
+        /**
+         * Whether the trade is in a step in which the trader can request mediation. Presentation only: the protocol
+         * checks each request, and also whether mediation was already requested.
+         */
+        public boolean allowsMediationRequest() {
+            return switch (this) {
+                case DEPOSIT_TX_PUBLISHED,
+                     ACCOUNT_PAYLOAD_RECEIVED,
+                     DEPOSIT_TX_CONFIRMED,
+                     PAYMENT_INITIATED,
+                     PAYMENT_INITIATED_MESSAGE_RECEIVED,
+                     PAYMENT_RECEIPT_CONFIRMED -> true;
+                default -> false;
+            };
+        }
+
+        /**
+         * Whether the trade is in a step in which the trader can sign the payout of an accepted mediation result.
+         * Presentation only: the protocol checks each acceptance.
+         */
+        public boolean allowsCustomPayoutSigning() {
+            return this == DEPOSIT_TX_CONFIRMED ||
+                    this == PAYMENT_INITIATED ||
+                    this == PAYMENT_INITIATED_MESSAGE_RECEIVED;
+        }
+    }
+
+    /**
+     * The mediation of a trade, for the screens. It is one value, so that its parts always belong to the same update.
+     * The result is the proposal of the mediator; each trader accepts or rejects it.
+     */
+    public record Mediation(Status status,
+                            Optional<MuSigMediationResult> result,
+                            Decision myDecision,
+                            Decision peerDecision) {
+        public enum Status {
+            NOT_REQUESTED,
+            REQUESTED,
+            OPEN,
+            /** The mediator closed the case with a result. */
+            CLOSED,
+            /** A step of the mediation failed. The trade itself continues. */
+            FAILED
+        }
+
+        public enum Decision {
+            NONE,
+            /** The trader committed to the proposal. Signing the payout is a separate step and can still fail. */
+            ACCEPTED,
+            REJECTED,
+            /** A step of the decision failed. The trader can no longer decide. */
+            FAILED
+        }
+
+        /** Whether mediation was requested, also if it failed later. A trade has only one mediation. */
+        public boolean isRequested() {
+            return status != Status.NOT_REQUESTED;
+        }
+
+        /** Whether the user can still decide on the result. Presentation only: the protocol checks each decision. */
+        public boolean isMyDecisionOpen() {
+            return status == Status.CLOSED &&
+                    myDecision == Decision.NONE &&
+                    result.map(MuSigMediationResult::getMediationPayoutDistributionType)
+                            .filter(type -> type != MediationPayoutDistributionType.NO_PAYOUT)
+                            .isPresent();
+        }
+
+        /** Whether the peer's decision still lets the user accept the result. */
+        public boolean peerAllowsAcceptance() {
+            return peerDecision == Decision.NONE || peerDecision == Decision.ACCEPTED;
+        }
+    }
+
     @Getter
     private final String id;
     @Getter
     private final TradeRole myRole;
+    @Getter
+    private final MuSigContract contract;
+    @Getter
+    private final AccountPayload<?> myAccountPayload;
     private final Observable<MuSigTradeState> state;
-    private final Observable<MuSigTradeExecutionState> executionState;
-    private final Observable<Optional<MuSigMediationState>> mediationState = new Observable<>(Optional.empty());
+    private final Observable<Progress> progress;
+    private final Observable<Optional<Mediation>> mediation = new Observable<>(Optional.empty());
     private final Observable<Optional<MuSigV2FailureDetails>> myFailure = new Observable<>(Optional.empty());
     private final Observable<Optional<MuSigV2FailureDetails>> peerFailure = new Observable<>(Optional.empty());
+    private final Observable<Optional<String>> depositTxId = new Observable<>(Optional.empty());
+    private final Observable<Optional<AccountPayload<?>>> peerAccountPayload = new Observable<>(Optional.empty());
+    private final Observable<Optional<Long>> tradeCompletedDate = new Observable<>(Optional.empty());
     private final Observable<Optional<String>> persistenceError = new Observable<>(Optional.empty());
     private final Observable<Optional<String>> preparationError = new Observable<>(Optional.empty());
 
     MuSigTradeReadModel(String id,
                         TradeRole myRole,
+                        MuSigContract contract,
+                        AccountPayload<?> myAccountPayload,
                         MuSigTradeState state,
-                        MuSigTradeExecutionState executionState) {
+                        Progress progress) {
         this.id = id;
         this.myRole = myRole;
+        this.contract = contract;
+        this.myAccountPayload = myAccountPayload;
         this.state = new Observable<>(state);
-        this.executionState = new Observable<>(executionState);
+        this.progress = new Observable<>(progress);
+    }
+
+    public MuSigOffer getOffer() {
+        return contract.getOffer();
+    }
+
+    public Market getMarket() {
+        return getOffer().getMarket();
+    }
+
+    public long getTakeOfferDate() {
+        return contract.getTakeOfferDate();
+    }
+
+    public boolean isBuyer() {
+        return myRole.isBuyer();
+    }
+
+    public String getShortId() {
+        return id.substring(0, 8);
+    }
+
+    /**
+     * The direction of the user in this trade, as the screens show it. In a market whose base currency is not
+     * Bitcoin, it is the mirror of the direction of the user's role. For a taker, it is the opposite of the
+     * display direction of the offer.
+     */
+    public Direction getMyDisplayDirection() {
+        Direction direction = isBuyer() ? Direction.BUY : Direction.SELL;
+        return getMarket().isBaseCurrencyBitcoin() ? direction : direction.mirror();
+    }
+
+    public boolean isSellerInDisplayContext() {
+        return getMyDisplayDirection().isSell();
+    }
+
+    /** An archived trade is history. It is no longer an open trade. */
+    public boolean isArchived() {
+        return getState() instanceof MuSigTradeState.Historical;
     }
 
     public MuSigTradeState getState() {
@@ -69,28 +231,29 @@ public final class MuSigTradeReadModel {
         return state;
     }
 
-    public MuSigTradeExecutionState getExecutionState() {
-        return executionState.get();
+    public Progress getProgress() {
+        return progress.get();
     }
 
-    void setExecutionState(MuSigTradeExecutionState executionState) {
-        this.executionState.set(executionState);
+    void setProgress(Progress progress) {
+        this.progress.set(progress);
     }
 
-    public ReadOnlyObservable<MuSigTradeExecutionState> executionStateObservable() {
-        return executionState;
+    public ReadOnlyObservable<Progress> progressObservable() {
+        return progress;
     }
 
-    public Optional<MuSigMediationState> getMediationState() {
-        return mediationState.get();
+    /** Empty if the contract has no mediator. */
+    public Optional<Mediation> getMediation() {
+        return mediation.get();
     }
 
-    void setMediationState(Optional<MuSigMediationState> mediationState) {
-        this.mediationState.set(mediationState);
+    void setMediation(Optional<Mediation> mediation) {
+        this.mediation.set(mediation);
     }
 
-    public ReadOnlyObservable<Optional<MuSigMediationState>> mediationStateObservable() {
-        return mediationState;
+    public ReadOnlyObservable<Optional<Mediation>> mediationObservable() {
+        return mediation;
     }
 
     public Optional<MuSigV2FailureDetails> getMyFailure() {
@@ -115,6 +278,33 @@ public final class MuSigTradeReadModel {
 
     public ReadOnlyObservable<Optional<MuSigV2FailureDetails>> peerFailureObservable() {
         return peerFailure;
+    }
+
+    /** A placeholder until the backend provides the ID, as in V1. */
+    public Optional<String> getDepositTxId() {
+        return depositTxId.get();
+    }
+
+    void setDepositTxId(Optional<String> depositTxId) {
+        this.depositTxId.set(depositTxId);
+    }
+
+    /** The peer's account payload, which matched the contract. */
+    public Optional<AccountPayload<?>> getPeerAccountPayload() {
+        return peerAccountPayload.get();
+    }
+
+    void setPeerAccountPayload(Optional<AccountPayload<?>> peerAccountPayload) {
+        this.peerAccountPayload.set(peerAccountPayload);
+    }
+
+    /** The time of the step which closed the trade. A failed trade has no completion date. */
+    public Optional<Long> getTradeCompletedDate() {
+        return tradeCompletedDate.get();
+    }
+
+    void setTradeCompletedDate(Optional<Long> tradeCompletedDate) {
+        this.tradeCompletedDate.set(tradeCompletedDate);
     }
 
     public Optional<String> getPreparationError() {

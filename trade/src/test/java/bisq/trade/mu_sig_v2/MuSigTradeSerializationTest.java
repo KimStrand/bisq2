@@ -217,6 +217,7 @@ class MuSigTradeSerializationTest extends MuSigTradePersistenceFixture {
                 .peerPartialSignatures(Optional.of(PartialSignatures.fromProto(bisq.trade.protobuf.PartialSignatures.getDefaultInstance())))
                 .myDepositPsbt(Optional.of(new DepositPsbt(new byte[]{5})))
                 .peerDepositPsbt(Optional.of(new DepositPsbt(new byte[]{6})))
+                .depositTxId(Optional.of(TX_ID))
                 .peerAccountPayload(Optional.of(new RevolutAccountPayload(StringUtils.createUid(), "peer-user", List.of("EUR"))))
                 .mySwapTxSignatureResponse(Optional.of(new SwapTxSignatureResponse(new byte[]{7}, new byte[]{8})))
                 .peersOutputPrvKeyShare(Optional.of(new ByteArray(new byte[]{9})))
@@ -273,6 +274,7 @@ class MuSigTradeSerializationTest extends MuSigTradePersistenceFixture {
                 restored.getExecution().data().getMyContractSignature().orElseThrow().toProto(false));
         assertEquals(data.getMyFailure(), restored.getExecution().data().getMyFailure());
         assertEquals(data.getPeerFailure(), restored.getExecution().data().getPeerFailure());
+        assertEquals(Optional.of(TX_ID), restored.getExecution().data().getDepositTxId());
         assertArrayEquals(new byte[]{14},
                 restored.getMediation().orElseThrow().data().signedResult().orElseThrow().signature().getBytes());
     }

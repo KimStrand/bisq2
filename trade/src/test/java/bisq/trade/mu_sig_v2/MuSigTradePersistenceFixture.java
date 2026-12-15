@@ -28,6 +28,7 @@ import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelStore;
+import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.common.data.ByteArray;
 import bisq.common.market.Market;
 import bisq.common.network.AddressByTransportTypeMap;
@@ -132,10 +133,13 @@ class MuSigTradePersistenceFixture {
     @TempDir
     Path directory;
     final BlockingQueue<Runnable> retries = new LinkedBlockingQueue<>();
-    final MusigGrpcClient grpcClient = mock(MusigGrpcClient.class);
+    final MusigGrpcClient grpcClient = MuSigTradeServiceTestSupport.startableClient(mock(MusigGrpcClient.class));
     final ServiceProvider services = mock(ServiceProvider.class);
     final MusigGrpc.MusigBlockingStub backend = mock(MusigGrpc.MusigBlockingStub.class);
     final MusigGrpc.MusigStub asyncBackend = mock(MusigGrpc.MusigStub.class);
+    final MuSigOpenTradeChannelService tradeChannels = mock(MuSigOpenTradeChannelService.class);
+    final MuSigOpenTradeChannel tradeChannel = mock(MuSigOpenTradeChannel.class);
+    final LeavePrivateChatManager leavePrivateChatManager = mock(LeavePrivateChatManager.class);
     MuSigContract contract;
     Identity myIdentity;
     AccountPayload<?> myAccountPayload;
@@ -213,14 +217,15 @@ class MuSigTradePersistenceFixture {
         when(services.getBondedRolesService()).thenReturn(bondedRoles);
 
         var chatService = mock(ChatService.class);
-        var channels = mock(MuSigOpenTradeChannelService.class);
-        var channel = mock(MuSigOpenTradeChannel.class);
+        var channels = tradeChannels;
+        var channel = tradeChannel;
         var chatIdentity = mock(UserIdentity.class);
         when(channel.getMyUserIdentity()).thenReturn(chatIdentity);
         when(channel.getChatMessages()).thenReturn(new ObservableSet<>());
         when(chatIdentity.getUserName()).thenReturn("test-user");
         when(services.getChatService()).thenReturn(chatService);
         when(chatService.getMuSigOpenTradeChannelService()).thenReturn(channels);
+        when(chatService.getLeavePrivateChatManager()).thenReturn(leavePrivateChatManager);
         when(channels.findChannelByTradeId(anyString())).thenReturn(Optional.of(channel));
         var chatStore = mock(MuSigOpenTradeChannelStore.class);
         when(chatStore.getClone()).thenReturn(chatStore);

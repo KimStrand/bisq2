@@ -67,6 +67,7 @@ import bisq.trade.mu_sig.messages.network.mu_sig_data.NonceShares;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PubKeyShares;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
+import bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport;
 import bisq.trade.mu_sig_v2.MuSigV2TradeTestFactory;
 import bisq.trade.mu_sig_v2.protocol.MuSigTradeLaneFixture;
 import bisq.trade.mu_sig_v2.protocol.MuSigV2Trade;
@@ -126,7 +127,7 @@ class MuSigBuyerAsTakerFixture {
     final AccountPayload<?> myAccountPayload = accountPayload();
     final MuSigContract muSigContract = muSigContract(peerAccountPayload);
     final Identity myIdentity = identity();
-    final MusigGrpcClient grpcClient = mock(MusigGrpcClient.class);
+    final MusigGrpcClient grpcClient = MuSigTradeServiceTestSupport.startableClient(mock(MusigGrpcClient.class));
     final ServiceProvider services = serviceProvider(grpcClient);
     final MuSigTradeLaneFixture<MuSigBuyerAsTakerState> protocol =
             new MuSigTradeLaneFixture<>(services, grpcClient,

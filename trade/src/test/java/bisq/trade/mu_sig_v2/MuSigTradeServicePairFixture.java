@@ -69,7 +69,9 @@ import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.support.mediation.mu_sig.MuSigMediationResultService;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
+import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.grpc.SwapTxSignatureResponse;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
@@ -245,9 +247,9 @@ class MuSigTradeServicePairFixture {
         when(freshPrice.getPriceQuote()).thenReturn(price);
         when(maker.services.getBondedRolesService().getMarketPriceService().findMarketPrice(any()))
                 .thenReturn(Optional.of(freshPrice));
-        when(maker.services.getMuSigTradeService().getMuSigTraderMediationService()
+        when(maker.mediationService
                 .selectMediator(anyString(), anyString(), anyString())).thenReturn(Optional.of(mediator));
-        when(maker.services.getMuSigTradeService().getMuSigTraderArbitrationService()
+        when(maker.arbitrationService
                 .selectArbitrator(anyString(), anyString(), anyString(), any())).thenReturn(Optional.of(arbitrator));
     }
 
@@ -450,8 +452,10 @@ class MuSigTradeServicePairFixture {
         final List<Runnable> timers = new CopyOnWriteArrayList<>();
         final BlockingQueue<Runnable> retries = new LinkedBlockingQueue<>();
         final ObservableSet<AuthorizedAlertData> alerts = new ObservableSet<>();
-        private final MusigGrpcClient grpcClient = mock(MusigGrpcClient.class, RETURNS_DEEP_STUBS);
+        private final MusigGrpcClient grpcClient = MuSigTradeServiceTestSupport.startableClient(mock(MusigGrpcClient.class, RETURNS_DEEP_STUBS));
         final ServiceProvider services = mock(ServiceProvider.class, RETURNS_DEEP_STUBS);
+        final MuSigTraderMediationService mediationService = mock(MuSigTraderMediationService.class);
+        final MuSigTraderArbitrationService arbitrationService = mock(MuSigTraderArbitrationService.class);
         final MusigGrpc.MusigBlockingStub backend = mock(MusigGrpc.MusigBlockingStub.class);
         final MusigGrpc.MusigStub asyncBackend = mock(MusigGrpc.MusigStub.class);
         final Identity identity;
@@ -465,7 +469,9 @@ class MuSigTradeServicePairFixture {
             clearInvocations(services.getNetworkService());
             timers.clear();
             retries.clear();
-            service = serviceWithCapturedTimers(services, grpcClient, () -> contract.getTakeOfferDate(), timers, retries);
+            service = serviceWithCapturedTimers(services, grpcClient, () -> contract.getTakeOfferDate(),
+                    timers, retries,
+                    mediationService, arbitrationService);
             return MuSigTradeServiceTestSupport.restoreTrade(service, record);
         }
 
@@ -540,7 +546,9 @@ class MuSigTradeServicePairFixture {
             }).when(networkService).confidentialSend(any(), any(), any());
             timers.clear();
             retries.clear();
-            service = serviceWithCapturedTimers(services, grpcClient, () -> contract.getTakeOfferDate(), timers, retries);
+            service = serviceWithCapturedTimers(services, grpcClient, () -> contract.getTakeOfferDate(),
+                    timers, retries,
+                    mediationService, arbitrationService);
             assertTrue(await(persistence.readAllPersisted()));
             assertTrue(await(service.initialize()));
             await(service.getRecoveryFuture());

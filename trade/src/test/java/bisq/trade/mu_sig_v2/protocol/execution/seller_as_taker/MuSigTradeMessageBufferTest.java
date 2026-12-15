@@ -26,6 +26,7 @@ import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
 import bisq.trade.mu_sig_v2.MuSigTradeService;
 import bisq.trade.mu_sig_v2.MuSigV2TradeRecord;
 import bisq.trade.mu_sig_v2.protocol.MuSigFailureCategory;
@@ -58,6 +59,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static bisq.trade.mu_sig_v2.MuSigPersistenceTestSupport.initialRecord;
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.executionState;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.savedRecord;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.serviceWithClock;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.submitMessage;
@@ -116,7 +118,7 @@ class MuSigTradeMessageBufferTest extends MuSigSellerAsTakerFixture {
         assertInstanceOf(TradeInitialized.class, created.getExecution().state());
         await(pending);
         assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
-                service.getTradeReadModel(TRADE_ID).getExecutionState());
+                executionState(service, TRADE_ID));
 
         var started = savedRecord(service, TRADE_ID).trade();
         assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class, started.getExecution().state());
@@ -138,7 +140,7 @@ class MuSigTradeMessageBufferTest extends MuSigSellerAsTakerFixture {
         await(initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload)));
         await(pending);
         assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
-                service.getTradeReadModel(TRADE_ID).getExecutionState());
+                executionState(service, TRADE_ID));
     }
 
     @Test
@@ -173,8 +175,8 @@ class MuSigTradeMessageBufferTest extends MuSigSellerAsTakerFixture {
             assertInstanceOf(MuSigMediationState.Open.class, await(opened).getMediation().orElseThrow().state());
             assertInstanceOf(AccountPayloadReceived.class, await(opened).getExecution().state());
             assertInstanceOf(PaymentInitiatedMessageReceived.class, await(confirmed).getExecution().state());
-            assertInstanceOf(MuSigMediationState.Open.class,
-                    service.getTradeReadModel(TRADE_ID).getMediationState().orElseThrow());
+            assertEquals(Mediation.Status.OPEN,
+                    service.getTradeReadModel(TRADE_ID).getMediation().orElseThrow().status());
             verify(blockingStub(), times(1)).signSwapTx(any());
         } finally {
             release.countDown();
@@ -267,7 +269,7 @@ class MuSigTradeMessageBufferTest extends MuSigSellerAsTakerFixture {
                 } else {
                     await(waiting);
                     assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
-                            fastService.getTradeReadModel(TRADE_ID).getExecutionState());
+                            executionState(fastService, TRADE_ID));
                 }
             } finally {
                 fastService.shutdown().join();
@@ -283,8 +285,8 @@ class MuSigTradeMessageBufferTest extends MuSigSellerAsTakerFixture {
         var pending = submitMessage(service, request);
 
         await(pending);
-        assertInstanceOf(MuSigMediationState.Init.class,
-                service.getTradeReadModel(TRADE_ID).getMediationState().orElseThrow());
+        assertEquals(Mediation.Status.NOT_REQUESTED,
+                service.getTradeReadModel(TRADE_ID).getMediation().orElseThrow().status());
         assertTrue(serviceEffects.isEmpty());
 
         await(submitMessage(service, openedMessage()));
@@ -308,7 +310,7 @@ class MuSigTradeMessageBufferTest extends MuSigSellerAsTakerFixture {
         await(initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload)));
         await(waiting);
         assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
-                service.getTradeReadModel(TRADE_ID).getExecutionState());
+                executionState(service, TRADE_ID));
         assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
                 savedRecord(service, TRADE_ID).trade().getExecution().state());
         verify(blockingStub(), times(1)).getNonceShares(any());

@@ -35,7 +35,10 @@ import bisq.common.monetary.Monetary;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
+import bisq.common.timer.Clock;
+import bisq.common.timer.SystemClock;
 import bisq.common.util.CompletableFutureUtils;
+import bisq.common.util.StringUtils;
 import bisq.contract.ContractService;
 import bisq.identity.Identity;
 import bisq.identity.IdentityService;
@@ -56,12 +59,17 @@ import bisq.settings.SettingsService;
 import bisq.support.SupportService;
 import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
+import bisq.trade.TradeRestrictedException;
 import bisq.trade.TradeService;
 import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig_v2.InitializeTrade;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.protocol.MuSigFailureCategory;
+import bisq.trade.mu_sig_v2.protocol.MuSigProtocolException;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.banned.RateLimitExceededException;
@@ -71,6 +79,7 @@ import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileIgnoredException;
 import bisq.user.profile.UserProfileService;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
@@ -78,6 +87,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import static bisq.common.util.CompletableFutureUtils.logOnFailure;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -113,6 +123,8 @@ public class MuSigService extends LifecycleService {
     private final MuSigTraderArbitrationService muSigTraderArbitrationService;
     private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final UserProfileService userProfileService;
+    private final bisq.trade.mu_sig_v2.MuSigTradeService muSigV2TradeService;
+    private final Clock clock;
     private Pin muSigActivatedPin;
 
     public MuSigService(PersistenceService persistenceService,
@@ -129,6 +141,39 @@ public class MuSigService extends LifecycleService {
                         SupportService supportService,
                         NotificationService notificationService,
                         TradeService tradeService) {
+        this(persistenceService,
+                securityService,
+                networkService,
+                identityService,
+                bondedRolesService,
+                accountService,
+                offerService,
+                contractService,
+                userService,
+                chatService,
+                settingsService,
+                supportService,
+                notificationService,
+                tradeService,
+                new SystemClock());
+    }
+
+    @VisibleForTesting
+    MuSigService(PersistenceService persistenceService,
+                 SecurityService securityService,
+                 NetworkService networkService,
+                 IdentityService identityService,
+                 BondedRolesService bondedRolesService,
+                 AccountService accountService,
+                 OfferService offerService,
+                 ContractService contractService,
+                 UserService userService,
+                 ChatService chatService,
+                 SettingsService settingsService,
+                 SupportService supportService,
+                 NotificationService notificationService,
+                 TradeService tradeService,
+                 Clock clock) {
         this.persistenceService = persistenceService;
         this.securityService = securityService;
         this.networkService = networkService;
@@ -149,9 +194,11 @@ public class MuSigService extends LifecycleService {
         userIdentityService = userService.getUserIdentityService();
         alertService = bondedRolesService.getAlertService();
         bannedUserService = userService.getBannedUserService();
+        this.clock = clock;
         muSigTradeService = tradeService.getMuSigTradeService();
-        muSigTraderMediationService = muSigTradeService.getMuSigTraderMediationService();
-        muSigTraderArbitrationService = muSigTradeService.getMuSigTraderArbitrationService();
+        muSigV2TradeService = tradeService.getMuSigV2TradeService();
+        muSigTraderMediationService = muSigV2TradeService.getMuSigTraderMediationService();
+        muSigTraderArbitrationService = muSigV2TradeService.getMuSigTraderArbitrationService();
         muSigOpenTradeChannelService = chatService.getMuSigOpenTradeChannelService();
     }
 
@@ -178,14 +225,17 @@ public class MuSigService extends LifecycleService {
 
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
+        CompletableFuture<Boolean> deactivation = CompletableFuture.completedFuture(true);
         if (muSigActivatedPin != null) {
             if (getState() == State.ACTIVATED || getState() == State.ACTIVATING_FAILED) {
-                deactivate();
+                // The application shuts down persistence and the network after this service. So it waits until the
+                // trade service has finished its accepted work and saved it, at most for the deactivation timeout.
+                deactivation = deactivate();
             }
             muSigActivatedPin.unbind();
             muSigActivatedPin = null;
         }
-        return CompletableFuture.completedFuture(true);
+        return deactivation;
     }
 
 
@@ -256,9 +306,84 @@ public class MuSigService extends LifecycleService {
     // Trade API
     /* --------------------------------------------------------------------- */
 
+    /** Whether this taker has a trade for the offer which is not archived. Taking it again needs a confirmation. */
     public boolean wasOfferAlreadyTaken(MuSigOffer muSigOffer, NetworkId takerNetworkId) {
-        return muSigTradeService.wasOfferAlreadyTaken(muSigOffer, takerNetworkId);
+        return muSigV2TradeService.wasOfferAlreadyTaken(muSigOffer, takerNetworkId);
     }
+
+    /**
+     * Completes with the read model of the trade after the initial save, the chat setup and the first local
+     * protocol step.
+     * A trade restriction which arrives during that time pauses the first step: the future still completes, the
+     * trade stays in its initial state, and the step runs when the restriction ends.
+     * Does not wait for a peer response. Validation and preparation failures complete the future exceptionally;
+     * required setup failures also appear in the read model's preparationError until setup succeeds.
+     * Use the observables of the read model for state changes.
+     * Cancelling the returned future does not cancel accepted preparation or startup work.
+     */
+    public CompletableFuture<MuSigTradeReadModel> takeOffer(TakeOffer takeOffer) {
+        try {
+            MuSigOffer offer = takeOffer.getOffer();
+            UserIdentity takerIdentity = takeOffer.getTakerIdentity();
+            String makerId = offer.getMakersUserProfileId();
+            String takerId = takerIdentity.getId();
+            validateUserProfile(makerId);
+            validateUserProfile(takerId);
+            if (userProfileService.isChatUserIgnored(makerId)) {
+                throw new UserProfileIgnoredException(makerId);
+            }
+            userProfileService.findUserProfile(makerId)
+                    .orElseThrow(() -> new IllegalArgumentException("Maker's user profile is not present"));
+
+            Optional<UserProfile> mediator =
+                    muSigTraderMediationService.selectMediator(makerId, takerId, offer.getId());
+            if (!DevMode.isDevMode() && mediator.isEmpty()) {
+                throw new NoMuSigMediatorAvailableException();
+            }
+            Optional<UserProfile> arbitrator = muSigTraderArbitrationService.selectArbitrator(makerId,
+                    takerId,
+                    offer.getId(),
+                    mediator.map(UserProfile::getId));
+            if (!DevMode.isDevMode() && arbitrator.isEmpty()) {
+                throw new NoMuSigArbitratorAvailableException();
+            }
+
+            Identity identity = takerIdentity.getIdentity();
+            long takeOfferDate = clock.now();
+            InitializeTrade command = new InitializeTrade(takeOfferDate,
+                    identity,
+                    offer,
+                    takeOffer.getBaseAmount(),
+                    takeOffer.getQuoteAmount(),
+                    takeOffer.getPaymentMethodSpec(),
+                    takeOffer.getAccount().getAccountPayload(),
+                    mediator,
+                    arbitrator,
+                    takeOffer.getMarketPrice());
+            String tradeId = command.getTradeId();
+            return muSigV2TradeService.initializeTrade(command)
+                    .whenComplete((ignored, failure) -> {
+                        if (failure == null) {
+                            return;
+                        }
+                        Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
+                        if (cause instanceof TradeRestrictedException ||
+                                cause instanceof MuSigProtocolException protocolException &&
+                                        protocolException.getCategory() == MuSigFailureCategory.INPUT_REJECTED) {
+                            log.warn("Taking offer rejected for trade {}: {}",
+                                    StringUtils.sanitizeForLog(tradeId), StringUtils.sanitizeForLog(cause.getMessage()));
+                        } else {
+                            log.warn("Taking offer failed for trade {}", StringUtils.sanitizeForLog(tradeId), failure);
+                        }
+                    })
+                    .thenApply(ignored -> muSigV2TradeService.getTradeReadModel(tradeId));
+        } catch (Exception exception) {
+            return CompletableFuture.failedFuture(exception);
+        }
+    }
+
+    // The methods below, down to closeTrade, belong to V1. The application does not call them any more. They stay
+    // until V1 is removed, so that V1 and V2 can be compared.
 
     // The market price is passed in by the caller: it must be the same snapshot the take-offer
     // amounts were validated against, so the contract stores a price consistent with its own

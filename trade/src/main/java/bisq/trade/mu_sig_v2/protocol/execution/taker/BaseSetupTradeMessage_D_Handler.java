@@ -80,7 +80,8 @@ public abstract class BaseSetupTradeMessage_D_Handler
                 context.myAccountPayload());
         MuSigV2TradeExecutionDataBuilder builder = data.toBuilder()
                 .myDepositPsbt(Optional.of(myDepositPsbt))
-                .peerDepositPsbt(Optional.of(peerDepositPsbt));
+                .peerDepositPsbt(Optional.of(peerDepositPsbt))
+                .depositTxId(Optional.of(outgoing.getDepositTxId()));
         setPeerPartialSignatures(builder, message.getPartialSignatures());
         return new Transition<>(flow.to(new DepositTxSignedAndPublished(), builder.build()),
                 List.of(new SendMessage<>(outgoing, context.peerNetworkId()),

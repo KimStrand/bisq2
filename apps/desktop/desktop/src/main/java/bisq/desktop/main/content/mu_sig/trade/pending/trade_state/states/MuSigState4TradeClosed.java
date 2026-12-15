@@ -23,6 +23,8 @@ import bisq.common.data.Pair;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.common.Browser;
+import bisq.desktop.common.threading.UIThread;
+import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.common.utils.ClipboardUtil;
 import bisq.desktop.common.view.Navigation;
 import bisq.desktop.components.overlay.Popup;
@@ -34,8 +36,8 @@ import bisq.i18n.Res;
 import bisq.presentation.formatters.DateFormatter;
 import bisq.presentation.formatters.PriceFormatter;
 import bisq.presentation.formatters.TimeFormatter;
-import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeUtils;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationScore;
 import bisq.user.reputation.ReputationService;
@@ -54,7 +56,9 @@ import java.util.Optional;
 public class MuSigState4TradeClosed extends MuSigBaseState {
     protected final Controller controller;
 
-    public MuSigState4TradeClosed(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
+    public MuSigState4TradeClosed(ServiceProvider serviceProvider,
+                                  MuSigTradeReadModel trade,
+                                  MuSigOpenTradeChannel channel) {
         controller = new Controller(serviceProvider, trade, channel);
     }
 
@@ -67,7 +71,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         protected final ExplorerService explorerService;
 
         protected Controller(ServiceProvider serviceProvider,
-                             MuSigTrade trade,
+                             MuSigTradeReadModel trade,
                              MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
 
@@ -76,7 +80,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         }
 
         @Override
-        protected Model createModel(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model createModel(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             return new Model(trade, channel);
         }
 
@@ -89,19 +93,18 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         public void onActivate() {
             super.onActivate();
 
-            MuSigTrade trade = model.getTrade();
-            trade.setTradeCompletedDate(System.currentTimeMillis());
+            MuSigTradeReadModel trade = model.getTrade();
 
             MuSigContract contract = trade.getContract();
             model.setPaymentProofDescription(Res.get("muSig.trade.state.phase4.txId"));
             model.setBlockExplorerLinkVisible(true);
-            String paymentProof = trade.getDepositTxId();
-            model.setPaymentProof(paymentProof);
-            model.setPaymentProofVisible(paymentProof != null);
+            Optional<String> depositTxId = trade.getDepositTxId();
+            model.setPaymentProof(depositTxId.orElse(""));
+            model.setPaymentProofVisible(depositTxId.isPresent());
             UserProfile tradePeer = model.getChannel().getPeer();
             model.setTradePeer(tradePeer);
-            model.setBuyer(trade.isBuyerInDisplayContext());
-            model.setQuoteCurrency(trade.getOffer().getMarket().getQuoteCurrencyCode());
+            model.setBuyer(trade.getMyDisplayDirection().isBuy());
+            model.setQuoteCurrency(trade.getMarket().getQuoteCurrencyCode());
             model.setPaymentMethod(contract.getNonBtcSidePaymentMethodSpec().getShortDisplayString());
             model.setTradeId(trade.getShortId());
             long takeOfferDate = contract.getTakeOfferDate();
@@ -113,7 +116,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
                     .orElse("");
             model.setTradeDuration(tradeDuration);
 
-            model.setPrice(PriceFormatter.format(MuSigTradeUtils.getPriceQuote(trade)));
+            model.setPrice(PriceFormatter.format(MuSigTradeUtils.getPriceQuote(contract)));
             model.setPriceSymbol(model.getMuSigOffer().getMarket().getMarketCodes());
             model.setTradePeerReputationScore(reputationService.findReputationScore(tradePeer).orElse(ReputationScore.NONE));
         }
@@ -132,8 +135,12 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         }
 
         private void doCloseCompletedTrade() {
-            muSigService.closeTrade(model.getTrade(), model.getChannel());
-            goToTradeHistory();
+            TradeExceptionHandler.handle(tradeService.archiveTrade(model.getTrade().getId()))
+                    .thenAccept(closed -> {
+                        if (closed) {
+                            UIThread.run(this::goToTradeHistory);
+                        }
+                    });
         }
 
         private void goToTradeHistory() {
@@ -190,7 +197,7 @@ public class MuSigState4TradeClosed extends MuSigBaseState {
         protected Optional<String> txId = Optional.empty();
         protected ReputationScore tradePeerReputationScore;
 
-        protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
         }
     }

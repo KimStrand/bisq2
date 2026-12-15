@@ -17,7 +17,6 @@
 
 package bisq.trade.mu_sig_v2;
 
-import bisq.bonded_roles.release.AppType;
 import bisq.common.observable.map.HashMapObserver;
 import bisq.common.processing.Effect;
 import bisq.common.processing.SendMessage;
@@ -41,6 +40,7 @@ import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.PartialSignatures;
 import bisq.trade.mu_sig.messages.network.mu_sig_data.SwapTxSignature;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
 import bisq.trade.mu_sig_v2.protocol.MuSigProtocol.Flow;
 import bisq.trade.mu_sig_v2.protocol.MuSigProtocol;
 import bisq.trade.mu_sig_v2.protocol.MuSigV2Trade;
@@ -91,6 +91,7 @@ import java.util.stream.Collectors;
 
 import static bisq.trade.mu_sig_v2.MuSigPersistenceTestSupport.initialRecord;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.awaitSavedRecord;
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.executionState;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.runNextRetry;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.takeNextRetry;
 import static bisq.trade.mu_sig_v2.protocol.execution.MuSigExecutionProtocol.CLOSE_TRADE_TIMEOUT_ID;
@@ -143,7 +144,7 @@ class MuSigTradeStartupRecoveryTest extends MuSigTradePersistenceFixture {
             var restored = savedRecord(restoredService, tradeId).trade();
             assertEquals(saved, restored.toProto(false));
             assertInstanceOf(Init.class, restored.getExecution().state());
-            assertInstanceOf(Init.class, restoredService.getTradeReadModel(tradeId).getExecutionState());
+            assertInstanceOf(Init.class, executionState(restoredService, tradeId));
             assertInstanceOf(IllegalArgumentException.class, assertThrows(ExecutionException.class,
                 () -> await(initializeTrade(restoredService, initializeTrade(contract, myIdentity, myAccountPayload)))).getCause());
             verifyNoInteractions(backend, asyncBackend);
@@ -214,19 +215,18 @@ class MuSigTradeStartupRecoveryTest extends MuSigTradePersistenceFixture {
         var persistenceService = new PersistenceService(directory);
         when(services.getPersistenceService()).thenReturn(persistenceService);
 
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         try {
             try {
                 assertTrue(await(persistenceService.readAllPersisted()));
                 assertTrue(await(service.initialize()));
                 assertTrue(entered.await(15, TimeUnit.SECONDS));
-                var afterReplay = whenValue(service.getTradeReadModel(tradeId).mediationStateObservable(),
-                        state -> state.orElseThrow() instanceof MuSigMediationState.Open);
+                var afterReplay = whenValue(service.getTradeReadModel(tradeId).mediationObservable(),
+                        mediation -> mediation.orElseThrow().status() == Mediation.Status.OPEN);
                 assertFalse(afterReplay.isDone());
 
                 release.countDown();
-                assertInstanceOf(MuSigMediationState.Open.class,
-                        await(afterReplay).orElseThrow());
+                assertEquals(Mediation.Status.OPEN, await(afterReplay).orElseThrow().status());
                 var channels = services.getChatService().getMuSigOpenTradeChannelService();
                 verify(channels, times(1)).addLocalTradeLogMessage(anyString(), anyString(), any());
             } finally {
@@ -253,7 +253,7 @@ class MuSigTradeStartupRecoveryTest extends MuSigTradePersistenceFixture {
         var persistenceService = new PersistenceService(directory);
         when(services.getPersistenceService()).thenReturn(persistenceService);
         mockNetworkSend(effect -> fail("No peer send is expected"));
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         var models = new ConcurrentLinkedQueue<MuSigTradeReadModel>();
         var pin = service.getTradeReadModels().addObserver(new HashMapObserver<>() {
             @Override
@@ -288,7 +288,7 @@ class MuSigTradeStartupRecoveryTest extends MuSigTradePersistenceFixture {
                 release.countDown();
                 await(recovery);
                 await(confirmation);
-                assertInstanceOf(DepositTxConfirmed.class, service.getTradeReadModel(tradeId).getExecutionState());
+                assertInstanceOf(DepositTxConfirmed.class, executionState(service, tradeId));
                 verify(asyncBackend, times(1)).subscribeTxConfirmationStatus(any(), any());
             } finally {
                 release.countDown();
@@ -305,7 +305,7 @@ class MuSigTradeStartupRecoveryTest extends MuSigTradePersistenceFixture {
         var persistenceService = new PersistenceService(directory);
         when(services.getPersistenceService()).thenReturn(persistenceService);
         mockNetworkSend(effect -> fail("No peer send is expected"));
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         // Startup publishes the read model of the saved trade before it queues the recovery of that trade.
         var pin = service.getTradeReadModels().addObserver(new HashMapObserver<>() {
             @Override

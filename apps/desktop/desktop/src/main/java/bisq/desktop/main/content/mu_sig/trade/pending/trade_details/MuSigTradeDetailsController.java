@@ -37,9 +37,9 @@ import bisq.offer.options.OfferOptionUtil;
 import bisq.presentation.formatters.DateFormatter;
 import bisq.presentation.formatters.PercentageFormatter;
 import bisq.presentation.formatters.TimeFormatter;
-import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeFormatter;
 import bisq.trade.mu_sig.MuSigTradeUtils;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import bisq.user.profile.UserProfile;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -54,10 +54,10 @@ public class MuSigTradeDetailsController extends NavigationController implements
     @EqualsAndHashCode
     @ToString
     public static class InitData {
-        private final MuSigTrade trade;
+        private final MuSigTradeReadModel trade;
         private final MuSigOpenTradeChannel channel;
 
-        public InitData(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        public InitData(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             this.trade = trade;
             this.channel = channel;
         }
@@ -88,7 +88,7 @@ public class MuSigTradeDetailsController extends NavigationController implements
 
     @Override
     public void onActivate() {
-        MuSigTrade trade = model.getTrade();
+        MuSigTradeReadModel trade = model.getTrade();
         MuSigOpenTradeChannel channel = model.getChannel();
         MuSigContract contract = trade.getContract();
         model.setContract(contract);
@@ -101,7 +101,9 @@ public class MuSigTradeDetailsController extends NavigationController implements
                 .map(TimeFormatter::formatAge);
         model.setTradeDuration(tradeDuration);
 
-        model.setMe(String.format("%s (%s)", channel.getMyUserIdentity().getNickName(), MuSigTradeFormatter.getMakerTakerRole(trade).toLowerCase()));
+        model.setMe(String.format("%s (%s)",
+                channel.getMyUserIdentity().getNickName(),
+                MuSigTradeFormatter.getMakerTakerRole(trade.getMyRole().isMaker()).toLowerCase()));
         model.setPeer(channel.getPeer().getUserName());
         model.setOfferType(trade.getOffer().getDisplayDirection().isBuy()
                 ? Res.get("muSig.trade.details.offerTypeAndMarket.buyOffer")
@@ -115,7 +117,7 @@ public class MuSigTradeDetailsController extends NavigationController implements
         model.setTradeId(trade.getId());
         model.setPeerNetworkAddress(channel.getPeer().getAddressByTransportDisplayString(50));
 
-        Optional<AccountPayload<?>> peersAccountPayload = trade.getPeer().getAccountPayload();
+        Optional<AccountPayload<?>> peersAccountPayload = trade.getPeerAccountPayload();
         model.setPaymentAccountDataEmpty(peersAccountPayload.isEmpty());
 
         model.setPeersPaymentAccountDataDescription(isBaseCurrencyBitcoin
@@ -129,11 +131,9 @@ public class MuSigTradeDetailsController extends NavigationController implements
         model.setAssignedMediator(channel.getMediator().map(UserProfile::getUserName).orElse(""));
         model.setHasMediatorBeenAssigned(channel.getMediator().isPresent());
 
-        String depositTxId = trade.getDepositTxId();
-        boolean hasDepositTxId = depositTxId != null && !depositTxId.isBlank();
-        model.setDepositTxId(hasDepositTxId
-                ? depositTxId
-                : Res.get("muSig.trade.details.dataNotYetProvided"));
+        Optional<String> depositTxId = trade.getDepositTxId();
+        boolean hasDepositTxId = depositTxId.isPresent();
+        model.setDepositTxId(depositTxId.orElseGet(() -> Res.get("muSig.trade.details.dataNotYetProvided")));
         model.setDepositTxIdEmpty(!hasDepositTxId);
         model.setDepositTxIdVisible(hasDepositTxId);
 

@@ -15,7 +15,7 @@
  * along with Bisq. If not, see <http://www.gnu.org/licenses/>.
  */
 
-package bisq.mu_sig_v2;
+package bisq.mu_sig;
 
 import bisq.account.accounts.Account;
 import bisq.account.payment_method.PaymentMethodSpec;

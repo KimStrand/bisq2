@@ -316,9 +316,9 @@ class MuSigTakeOfferAdmissionPairTest extends MuSigTradeServicePairFixture {
                         contractService.signContract(invalid, seller.identity.getKeyBundle().getKeyPair()),
                         request.getPubKeyShares());
             }
-            case "wrong-mediator" -> when(buyer.services.getMuSigTradeService().getMuSigTraderMediationService()
+            case "wrong-mediator" -> when(buyer.mediationService
                     .selectMediator(anyString(), anyString(), anyString())).thenReturn(contract.getArbitrator());
-            case "wrong-arbitrator" -> when(buyer.services.getMuSigTradeService().getMuSigTraderArbitrationService()
+            case "wrong-arbitrator" -> when(buyer.arbitrationService
                     .selectArbitrator(anyString(), anyString(), anyString(), any())).thenReturn(contract.getMediator());
             default -> throw new AssertionError(problem);
         }
@@ -410,7 +410,7 @@ class MuSigTakeOfferAdmissionPairTest extends MuSigTradeServicePairFixture {
             case "identity" -> when(maker.services.getContractService()).thenThrow(unexpected);
             case "profile" -> when(maker.services.getUserService().getUserProfileService()
                     .findUserProfile(taker.profile.getId())).thenThrow(unexpected);
-            case "economics" -> when(maker.services.getMuSigTradeService().getMuSigTraderMediationService()
+            case "economics" -> when(maker.mediationService
                     .selectMediator(anyString(), anyString(), anyString())).thenThrow(unexpected);
             case "offer" -> when(maker.services.getOfferService().getMuSigOfferService().getMyMuSigOffersService()
                     .claimActivatedOffer(offer.getId())).thenThrow(unexpected);

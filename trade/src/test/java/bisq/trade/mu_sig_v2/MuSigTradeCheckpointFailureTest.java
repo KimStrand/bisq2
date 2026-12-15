@@ -17,7 +17,6 @@
 
 package bisq.trade.mu_sig_v2;
 
-import bisq.bonded_roles.release.AppType;
 import bisq.common.processing.Effect;
 import bisq.common.processing.ProtocolLogMessage;
 import bisq.common.processing.SendMessage;
@@ -35,6 +34,7 @@ import bisq.persistence.Persistence;
 import bisq.persistence.PersistenceService;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Progress;
 import bisq.trade.mu_sig_v2.protocol.MuSigProtocol.Flow;
 import bisq.trade.mu_sig_v2.protocol.MuSigTradeLaneFixture;
 import bisq.trade.mu_sig_v2.protocol.MuSigTradeState;
@@ -394,7 +394,7 @@ class MuSigTradeCheckpointFailureTest extends MuSigTradePersistenceFixture {
         when(backend.customCloseTrade(any())).thenThrow(backendFailure);
         mockNetworkSend(effect ->
                 report.set((MuSigReportErrorMessage) ((SendMessage<?, ?>) effect).message()));
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         try {
             service.getPersistableStore().put(pendingCustomSettlement(TX_ID));
             lastWritten.set(service.getPersistableStore().getClone());
@@ -405,8 +405,7 @@ class MuSigTradeCheckpointFailureTest extends MuSigTradePersistenceFixture {
             assertSame(diskFailure, bisq.common.util.ExceptionUtil.getRootCause(completion));
             assertTrue(service.getTradeReadModel(tradeId).getMyFailure().orElseThrow().errorMessage()
                     .contains("Backend unavailable"));
-            assertInstanceOf(Failed.class,
-                    await(whenExecutionState(service, tradeId, Failed.class)));
+            await(whenValue(service.getTradeReadModel(tradeId).progressObservable(), Progress.FAILED::equals));
             var savedRecord = lastWritten.get().getTrades().getFirst();
             if (failAfterReportSent) {
                 assertInstanceOf(Failed.class, savedRecord.trade().getExecution().state());

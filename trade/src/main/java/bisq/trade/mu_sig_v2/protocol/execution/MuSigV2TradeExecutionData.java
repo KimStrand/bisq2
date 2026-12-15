@@ -69,6 +69,10 @@ public final class MuSigV2TradeExecutionData implements PersistableProto {
     private final Optional<DepositPsbt> myDepositPsbt = Optional.empty();
     @Builder.Default
     private final Optional<DepositPsbt> peerDepositPsbt = Optional.empty();
+    // The message which carries the deposit transaction gives the ID. It is a placeholder until the backend provides
+    // the ID, as in V1.
+    @Builder.Default
+    private final Optional<String> depositTxId = Optional.empty();
     @Builder.Default
     private final Optional<ByteArray> peerDepositTx = Optional.empty();
     @Builder.Default
@@ -113,6 +117,7 @@ public final class MuSigV2TradeExecutionData implements PersistableProto {
         peerPartialSignatures.ifPresent(value -> builder.setPeerPartialSignatures(value.toProto(serializeForHash)));
         myDepositPsbt.ifPresent(value -> builder.setMyDepositPsbt(value.toProto(serializeForHash)));
         peerDepositPsbt.ifPresent(value -> builder.setPeerDepositPsbt(value.toProto(serializeForHash)));
+        depositTxId.ifPresent(builder::setDepositTxId);
         peerDepositTx.ifPresent(value -> builder.setPeerDepositTx(value.toProto(serializeForHash)));
         peerAccountPayload.ifPresent(value -> builder.setPeerAccountPayload(value.toProto(serializeForHash)));
         mySwapTxSignatureResponse.ifPresent(value -> builder.setMySwapTxSignatureResponse(value.toProto(serializeForHash)));
@@ -168,6 +173,9 @@ public final class MuSigV2TradeExecutionData implements PersistableProto {
             }
             if (proto.hasPeerDepositPsbt()) {
                 builder.peerDepositPsbt(Optional.of(DepositPsbt.fromProto(proto.getPeerDepositPsbt())));
+            }
+            if (proto.hasDepositTxId()) {
+                builder.depositTxId(Optional.of(proto.getDepositTxId()));
             }
             if (proto.hasPeerDepositTx()) {
                 builder.peerDepositTx(Optional.of(ByteArray.fromProto(proto.getPeerDepositTx())));

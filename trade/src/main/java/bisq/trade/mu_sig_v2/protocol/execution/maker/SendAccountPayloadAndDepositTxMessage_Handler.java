@@ -73,6 +73,7 @@ public final class SendAccountPayloadAndDepositTxMessage_Handler
                         + "Maker starts listening for blockchain confirmation and sends his account payload.")));
         return new Transition<>(flow.to(new AccountPayloadReceived(), data.toBuilder()
                 .peerAccountPayload(Optional.of(message.getAccountPayload()))
+                .depositTxId(Optional.of(message.getDepositTxId()))
                 .peerDepositTx(Optional.of(new ByteArray(message.getDepositTx().getBytes().clone())))
                 .build()),
                 effects);

@@ -17,7 +17,6 @@
 
 package bisq.trade.mu_sig_v2;
 
-import bisq.bonded_roles.release.AppType;
 import bisq.persistence.PersistenceService;
 import bisq.trade.mu_sig_v2.protocol.MuSigTradeState;
 import bisq.trade.mu_sig_v2.protocol.execution.MuSigTradeExecutionState.DepositTxConfirmed;
@@ -63,7 +62,7 @@ class MuSigTradeStoreFileTest extends MuSigTradePersistenceFixture {
         byte[] stored = output.toByteArray();
         var persistenceService = new PersistenceService(directory);
         when(services.getPersistenceService()).thenReturn(persistenceService);
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         try {
             Path storePath = service.getPersistence().getStorePath();
             Files.createDirectories(storePath.getParent());
@@ -103,7 +102,7 @@ class MuSigTradeStoreFileTest extends MuSigTradePersistenceFixture {
         byte[] stored = output.toByteArray();
         var persistenceService = new PersistenceService(directory);
         when(services.getPersistenceService()).thenReturn(persistenceService);
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         try {
             Path storePath = service.getPersistence().getStorePath();
             Files.createDirectories(storePath.getParent());
@@ -131,7 +130,7 @@ class MuSigTradeStoreFileTest extends MuSigTradePersistenceFixture {
         byte[] unreadable = new byte[]{1, 2, 3};
         var persistenceService = new PersistenceService(directory);
         when(services.getPersistenceService()).thenReturn(persistenceService);
-        var service = new MuSigTradeService(services, grpcClient, AppType.DESKTOP);
+        var service = MuSigTradeServiceTestSupport.newService(services, grpcClient);
         try {
             Path storePath = service.getPersistence().getStorePath();
             Files.createDirectories(storePath.getParent());

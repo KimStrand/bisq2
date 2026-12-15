@@ -18,6 +18,24 @@ authorizes a behavior change which is not agreed. Start with the [architecture o
   happens with trades whose timeout was already consumed. Cover late messages, timer races and a restart.
 - **Define seller recovery after custom signing.** The backend rejects the seller's forced close from that state.
   Agree a mechanism, its trigger and its timing first. Cover late messages, timer races and a restart.
+- **Mediation for a maker whose taker disappears after publishing.** If the taker publishes the deposit transaction
+  and its message never arrives, the maker's Bitcoin is locked, but V2 refuses the maker's mediation request. V1
+  checks no trade step for a request. Decide whether the maker can request mediation in that state.
+- **Build arbitration.** Agreed: arbitration is a flow of its own. It is not built yet. V1 is the source for the
+  rules, the messages and the texts. Two findings about V1, from its code and not from a run:
+  - The request must carry only the chat messages of the two traders. V1 forwards the whole chat, with the message
+    of the mediator in it. The arbitrator ignores such a request (rule 3 of the
+    [dispute agents](../../specifications/support/mu-sig-dispute-agents.md)).
+  - The arbitrator's result pays nothing out. No code was found which uses its amounts for a payout, and the backend
+    has no call for it, so the Bitcoin stays locked.
+
+  Open questions:
+  1. Does it include the payout? Without it, arbitration is only a way to communicate.
+  2. Is the flow beside mediation or below it? A failed mediation stops the flows below it.
+  3. Are the rejection and the arbitration request one action, as in V1, or two?
+  4. How is the payment details request of the arbitrator routed? The mediator sends the same type, and an input type
+     may have only one flow.
+  5. Does a closed arbitration stop the normal trade steps? Nothing was found in V1 which stops them.
 - **Arbitration after a failed mediation.** Define how a trader starts arbitration after an invalid closing result
   of the mediator failed the case, and which evidence the node keeps. The lane ignores messages for a stopped
   flow, which relies on a failure being final (`MuSigFlowStopsAreFinalTest`).
@@ -83,22 +101,22 @@ authorizes a behavior change which is not agreed. Start with the [architecture o
   the maker does not start a new trade if such a channel exists. Open: a channel which appears between this check
   and the chat setup is taken as it is. To close it, the chat service must create the channel and fail if one
   exists, or the trade must compare the channel with its own data, as Bisq Easy does.
-- **Integrate V2 with the application and the UI.** Support the settings toggle between V1 and V2, finish the
-  routing of arbitration, and wire the read model into the UI. `MuSigTradeInitializer` still reaches the selection
-  of mediator and arbitrator through the V1 trade service; this waits until V1 code may change or is removed.
-- **Save the ID of the deposit transaction.** The trade details of the desktop show this ID and open it in a block
-  explorer. V1 shows the placeholder "TODO depositTxId", and V2 keeps no ID. The confirmation status of the backend
-  has a field with the transaction, so the deposit confirmation step can derive the ID and save it, and the read
-  model can show it. Check the derived ID against real backend data, because the tests mock the backend.
+- **Replace V1 in the application.** The steps and their open topics are in [integration](integration.md).
+- **Save the real ID of the deposit transaction.** The desktop shows this ID and opens it in a block explorer. Both
+  traders save the ID of `SendAccountPayloadAndDepositTxMessage`, which is the placeholder "TODO". In V1 only the
+  maker saves it, and the taker keeps "TODO depositTxId". The backend gives the real ID: the partial signatures
+  response has `contractualTxIds`, and the confirmation status has the transaction. Check the ID against real
+  backend data, because the tests mock the backend.
+- **Check banned account data.** `MuSigService.isAccountDataBanned` of the facade always returns false, as in
+  V1. When it returns true, screen 2 of the buyer locks the payment button, reports the seller to a moderator and
+  shows a warning. Bisq Easy checks the account data against the list of banned account data. Decide what counts as
+  banned for an account payload, and whether the protocol also checks it where it verifies the peer's account
+  payload, not only the screen.
 - **Review the results of service operations.** A future fails both for a rejected command and for an applied one
   with pending work. Decide whether callers need to tell these apart. One option, not agreed: map every outcome to
   a `MuSigProtocolException` with its own category; this conflicts with keeping the original exception types. Also
   decide whether `SubmissionResult.Pending` needs its phase and its partial result; `MuSigTradeService` reads only
   the cause.
-- **Define recovery after a failed shutdown.** V2 is single-use and cannot repeat a failed shutdown. This matters
-  for the settings toggle.
-- **Discuss the closing of the chat channel.** Decide what closes the chat: the end of the trade, archiving or the
-  user. Archiving does not close it today.
 - **Delete or redact historical trades.** An archived trade stays in the store for good, with the payment account
   data of both traders. Every save writes all trades again, and every start restores a lane for each. Decide
   whether the user can delete a trade from the history, or whether old payment data is removed after some days,

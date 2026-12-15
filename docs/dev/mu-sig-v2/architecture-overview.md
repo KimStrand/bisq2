@@ -1,13 +1,15 @@
 # MuSig V2 architecture
 
-Start here for the V2 experiment. The application still uses MuSig V1; replacing it and connecting the V2 read
-model to the desktop remain open work. This page explains structure. The linked documents own the details:
+Start here for MuSig V2. The application starts V2 when MuSig is activated. V1 is still compiled, but nothing
+starts it. The [integration](integration.md) page shows which screens use V2 already.
+This page explains structure. The linked documents own the details:
 
 | Read next | Responsibility |
 | --- | --- |
 | [Decisions](decisions.md) | Why the current design was chosen; deliberate differences from V1 |
 | [Input processing specification](../../specifications/trade/mu-sig-v2/input-processing.md) | Required behavior of input processing, failure and retry, and startup |
 | [Open work](todo.md) | Unresolved decisions and implementation work |
+| [Integration](integration.md) | Steps and open topics of replacing V1 in the application |
 
 Keep each rule in its owning document and link to it elsewhere.
 
@@ -53,14 +55,15 @@ flowchart TD
     Updates --> ReadStore["MuSigTradeReadModelStore"]
     Updates --> OfferRemoval["MuSigTakenOfferRemoval"]
     Updates --> ContactAddition["MuSigPeerContactAddition"]
+    Updates --> ChatLeave["MuSigArchivedTradeChatLeave"]
     ReadStore --> ReadModel["Mutable observable read model"]
     ReadModel --> UI
 ```
 
 | Component | Responsibility |
 | --- | --- |
-| [MuSigService](../../../mu-sig/src/main/java/bisq/mu_sig_v2/MuSigService.java) | Validates participants, resolves mediator/arbitrator/price, calculates the attempt ID and creates `InitializeTrade`. |
-| [MuSigTradeService](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeService.java) | Public trade API, network listener, lifecycle, storage and adapter wiring; exposes read models and operation futures. |
+| [MuSigService](../../../mu-sig/src/main/java/bisq/mu_sig/MuSigService.java) | The facade, shared with V1: activates MuSig, manages the offers, and prepares a take offer (validates participants, resolves mediator/arbitrator/price, calculates the attempt ID and creates `InitializeTrade`). |
+| [MuSigTradeService](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeService.java) | Public trade API, network listener, lifecycle with its own backend client, storage and adapter wiring; exposes read models and operation futures. |
 | [MuSigInputPolicy](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigInputPolicy.java) | Checks restrictions without accessing a live trade: it refuses new submissions, and during a trade restriction it pauses the inputs which a lane keeps for the trade protocol. |
 | [MuSigTradeInitializer](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeInitializer.java) | Validates requests, reports maker rejections and prepares initial taker/maker trades on the lane worker. |
 | [LaneRouter](../../../common/src/main/java/bisq/common/processing/lane/LaneRouter.java) | Checks the input policy for an arriving input, constructs or restores lanes, buffers startup traffic, routes by ID and remembers final initialization rejections. |
@@ -71,7 +74,7 @@ flowchart TD
 | [MuSigTradeInputValidator](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeInputValidator.java) | The lane definition's input validator: decides whether a submitted input may enter the trade's lane (sender, receiver, trade, protocol version, mediator, local ban, trade chat for a mediation request). |
 | [MuSigTradeProcessor](../../../trade/src/main/java/bisq/trade/mu_sig_v2/protocol/MuSigTradeProcessor.java) | Binds MuSig flow definitions and snapshot writers, and classifies failures. |
 | [MuSigTradeEffectHandler](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeEffectHandler.java) | Executes application effects, including best-effort logs, through chat, network, offer and backend-observation adapters. |
-| [MuSigTradeReadModelStore](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeReadModelStore.java) | Creates and announces each read model once; `onSnapshot` updates the same instance. |
+| [MuSigTradeReadModelStore](../../../trade/src/main/java/bisq/trade/mu_sig_v2/MuSigTradeReadModelStore.java) | Creates and announces each read model once; `onTradeUpdated` updates the same instance. |
 
 The generic code has three packages. `common.processing` holds what a processor receives and returns: inputs,
 effects and results. `common.processing.lane` holds the router, the lane and the contracts which the application
@@ -87,8 +90,8 @@ Each lane gets four collaborators from the service. `MuSigTradeService` supplies
 private method `saveCheckpoint`, so that only the lanes can save. `MuSigInputPolicy` is the `InputPolicy`: the
 router asks it for an arriving input, and the lane asks it before it starts a handler. `MuSigTradeEffectHandler`
 is the `EffectExecutor`, and `MuSigTradeUpdateListener` is the `SnapshotListener`. The update listener forwards every
-published trade first to `MuSigTradeReadModelStore`, then to `MuSigTakenOfferRemoval` and to
-`MuSigPeerContactAddition`. A failing reaction is logged and does not stop the others or the trade.
+published trade first to `MuSigTradeReadModelStore`, then to `MuSigTakenOfferRemoval`, `MuSigPeerContactAddition`
+and `MuSigArchivedTradeChatLeave`. A failing reaction is logged and does not stop the others or the trade.
 
 The tests are in the [generic lane tests](../../../common/src/test/java/bisq/common/processing/lane), the
 [generic state-machine tests](../../../common/src/test/java/bisq/common/statemachine) and the

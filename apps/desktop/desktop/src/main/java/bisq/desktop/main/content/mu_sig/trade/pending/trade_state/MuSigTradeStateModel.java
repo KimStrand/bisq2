@@ -20,10 +20,10 @@ package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.desktop.common.view.Model;
 import bisq.network.p2p.services.confidential.ack.MessageDeliveryStatus;
-import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Progress;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -34,11 +34,13 @@ import javafx.scene.layout.VBox;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Optional;
+
 @Slf4j
 @Getter
 public class MuSigTradeStateModel implements Model {
     private final ObjectProperty<MuSigOpenTradeChannel> channel = new SimpleObjectProperty<>();
-    private final ObjectProperty<MuSigTrade> trade = new SimpleObjectProperty<>();
+    private final ObjectProperty<MuSigTradeReadModel> trade = new SimpleObjectProperty<>();
     private final ObjectProperty<VBox> stateInfoVBox = new SimpleObjectProperty<>();
     private final BooleanProperty error = new SimpleBooleanProperty();
     private final BooleanProperty phaseAndInfoVisible = new SimpleBooleanProperty();
@@ -50,11 +52,9 @@ public class MuSigTradeStateModel implements Model {
     private final ObjectProperty<MessageDeliveryStatus> requestMediationDeliveryStatus = new SimpleObjectProperty<>();
     private final ObjectProperty<MessageDeliveryStatus> requestArbitrationDeliveryStatus = new SimpleObjectProperty<>();
     private final BooleanProperty shouldShowTryRequestMediationAgain = new SimpleBooleanProperty();
-    private final ObjectProperty<MuSigTradeState> tradeState = new SimpleObjectProperty<>(MuSigTradeState.INIT);
+    private final ObjectProperty<Progress> progress = new SimpleObjectProperty<>(Progress.INIT);
+    private final ObjectProperty<Optional<Mediation>> mediation = new SimpleObjectProperty<>(Optional.empty());
     private final ObjectProperty<MuSigDisputeState> disputeState = new SimpleObjectProperty<>(MuSigDisputeState.NO_DISPUTE);
-    private final ObjectProperty<MuSigMediationResult> mediationResult = new SimpleObjectProperty<>();
-    private final BooleanProperty peerMediationResultRejected = new SimpleBooleanProperty();
-    private final BooleanProperty myMediationResultDecisionMade = new SimpleBooleanProperty();
     private final BooleanProperty mediationResultAcceptanceAvailable = new SimpleBooleanProperty();
     private final BooleanProperty showMediationResultDecisionButtons = new SimpleBooleanProperty();
     private final StringProperty mediationBannerText = new SimpleStringProperty();
@@ -78,11 +78,9 @@ public class MuSigTradeStateModel implements Model {
         requestMediationDeliveryStatus.set(null);
         requestArbitrationDeliveryStatus.set(null);
         shouldShowTryRequestMediationAgain.set(false);
-        tradeState.set(MuSigTradeState.INIT);
+        progress.set(Progress.INIT);
+        mediation.set(Optional.empty());
         disputeState.set(MuSigDisputeState.NO_DISPUTE);
-        mediationResult.set(null);
-        peerMediationResultRejected.set(false);
-        myMediationResultDecisionMade.set(false);
         mediationResultAcceptanceAvailable.set(false);
         showMediationResultDecisionButtons.set(false);
         mediationBannerText.set(null);

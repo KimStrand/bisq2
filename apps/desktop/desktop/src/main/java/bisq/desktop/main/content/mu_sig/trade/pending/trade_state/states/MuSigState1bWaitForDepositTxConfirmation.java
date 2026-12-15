@@ -33,7 +33,7 @@ import bisq.desktop.components.controls.validator.BitcoinTransactionValidator;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
-import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
@@ -63,7 +63,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
     private final Controller controller;
 
     public MuSigState1bWaitForDepositTxConfirmation(ServiceProvider serviceProvider,
-                                                    MuSigTrade trade,
+                                                    MuSigTradeReadModel trade,
                                                     MuSigOpenTradeChannel channel) {
         controller = new Controller(serviceProvider, trade, channel);
     }
@@ -82,7 +82,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         private CompletableFuture<Tx> requestFuture;
 
         private Controller(ServiceProvider serviceProvider,
-                           MuSigTrade trade,
+                           MuSigTradeReadModel trade,
                            MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
 
@@ -90,7 +90,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         }
 
         @Override
-        protected Model createModel(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model createModel(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             return new Model(trade, channel);
         }
 
@@ -103,13 +103,13 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         public void onActivate() {
             super.onActivate();
 
-            MuSigTrade trade = model.getTrade();
-            model.setTxId(trade.getDepositTxId());
+            MuSigTradeReadModel trade = model.getTrade();
+            model.setTxId(trade.getDepositTxId().orElse(""));
 
             if (trade.isBuyer()) {
                 model.setInfo(Res.get("muSig.trade.state.phase1b.info.buyer", model.getNonBtcCurrencyCode()));
             } else {
-                model.setInfo(trade.getOffer().getMarket().isBaseCurrencyBitcoin()
+                model.setInfo(trade.getMarket().isBaseCurrencyBitcoin()
                         ? Res.get("muSig.trade.state.phase1b.info.fiat", model.getNonBtcCurrencyCode())
                         : Res.get("muSig.trade.state.phase1b.info.crypto", model.getNonBtcCurrencyCode()));
             }
@@ -150,7 +150,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         }
 
         void onSkipWaitForConfirmation() {
-            TradeExceptionHandler.run(() -> muSigTradeService.skipWaitForConfirmation(model.getTrade()));
+            TradeExceptionHandler.handle(tradeService.skipWaitForConfirmation(model.getTrade().getId()));
         }
 
         private void requestTx() {
@@ -229,7 +229,7 @@ public class MuSigState1bWaitForDepositTxConfirmation extends MuSigBaseState {
         private final BooleanProperty isConfirmed = new SimpleBooleanProperty();
         private final ObjectProperty<ConfirmationState> confirmationState = new SimpleObjectProperty<>();
 
-        private Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        private Model(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
         }
     }

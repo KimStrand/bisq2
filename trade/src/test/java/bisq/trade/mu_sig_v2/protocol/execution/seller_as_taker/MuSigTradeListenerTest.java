@@ -34,6 +34,7 @@ import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.messages.network.PaymentInitiatedMessage_E;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
 import bisq.trade.mu_sig_v2.MuSigTradeService;
 import bisq.trade.mu_sig_v2.MuSigV2TradeRecord;
 import bisq.trade.mu_sig_v2.protocol.MuSigFailureCategory;
@@ -240,10 +241,10 @@ class MuSigTradeListenerTest extends MuSigSellerAsTakerFixture {
                 savedRecord(service, TRADE_ID).trade().getMediation().orElseThrow().state());
 
         when(bans.isUserProfileBanned(mediatorId)).thenReturn(false);
-        var openedState = whenValue(service.getTradeReadModel(TRADE_ID).mediationStateObservable(),
-                state -> state.orElseThrow() instanceof MuSigMediationState.Open);
+        var openedState = whenValue(service.getTradeReadModel(TRADE_ID).mediationObservable(),
+                mediation -> mediation.orElseThrow().status() == Mediation.Status.OPEN);
         listener.onMessage(opened);
-        assertInstanceOf(MuSigMediationState.Open.class, await(openedState).orElseThrow());
+        assertEquals(Mediation.Status.OPEN, await(openedState).orElseThrow().status());
     }
 
     @Test

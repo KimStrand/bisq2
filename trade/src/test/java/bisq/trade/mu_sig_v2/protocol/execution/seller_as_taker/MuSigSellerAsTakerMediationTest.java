@@ -95,6 +95,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static bisq.trade.mu_sig_v2.MuSigFailureAssertions.assertOperationFailure;
 import static bisq.trade.mu_sig_v2.MuSigFailureAssertions.assertProtocolFailure;
 import static bisq.trade.mu_sig_v2.MuSigFailureAssertions.assertRejected;
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.executionState;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.savedRecord;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.serviceWithClock;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.submitMessage;
@@ -1304,7 +1305,7 @@ class MuSigSellerAsTakerMediationTest extends MuSigSellerAsTakerFixture {
                     signed.getMediation().orElseThrow().myDecision().state());
 
             service.shutdown().get(10, TimeUnit.SECONDS);
-            assertInstanceOf(Failed.class, service.getTradeReadModel(TRADE_ID).getExecutionState());
+            assertInstanceOf(Failed.class, executionState(service, TRADE_ID));
             assertSame(signed, savedRecord(service, TRADE_ID).trade());
             verify(blockingStub(), times(1)).signCustomPayoutTx(any());
             verify(blockingStub(), times(1)).customCloseTrade(any());

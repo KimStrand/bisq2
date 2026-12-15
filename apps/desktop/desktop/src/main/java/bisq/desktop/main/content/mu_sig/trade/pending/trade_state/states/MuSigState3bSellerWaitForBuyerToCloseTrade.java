@@ -23,7 +23,7 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
-import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.Getter;
@@ -35,7 +35,7 @@ public class MuSigState3bSellerWaitForBuyerToCloseTrade extends MuSigBaseState {
     private final Controller controller;
 
     public MuSigState3bSellerWaitForBuyerToCloseTrade(ServiceProvider serviceProvider,
-                                                      MuSigTrade trade,
+                                                      MuSigTradeReadModel trade,
                                                       MuSigOpenTradeChannel channel) {
         controller = new Controller(serviceProvider, trade, channel);
     }
@@ -45,12 +45,12 @@ public class MuSigState3bSellerWaitForBuyerToCloseTrade extends MuSigBaseState {
     }
 
     private static class Controller extends MuSigBaseState.Controller<Model, View> {
-        private Controller(ServiceProvider serviceProvider, MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        private Controller(ServiceProvider serviceProvider, MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
         }
 
         @Override
-        protected Model createModel(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model createModel(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             return new Model(trade, channel);
         }
 
@@ -86,7 +86,7 @@ public class MuSigState3bSellerWaitForBuyerToCloseTrade extends MuSigBaseState {
         @Setter
         private String info;
 
-        protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
         }
     }

@@ -69,9 +69,9 @@ initialization:
 * if the user has already taken this offer before, taking is still allowed but requires
   an extra confirmation (mirrors Bisq Easy's already-taken dialog; each take creates a
   distinct trade since the trade id includes the take date). "Already taken" means any
-  currently persisted trade of this user for this offer id, regardless of trade state —
-  open and failed attempts both count; a trade the user has closed is removed from the
-  trade store and deliberately no longer triggers the confirmation
+  trade of this user for this offer id which is not archived: open and failed attempts
+  both count; a trade the user has closed is archived and deliberately no longer triggers
+  the confirmation
 
 The offer's amounts are deliberately not validated against the absolute limits at
 initialization. The absolute limits are USD-defined and converted at the current market
@@ -445,7 +445,7 @@ asynchronous failure must leave the flow in a state where the taker can retry or
 ### Handoff to the trade protocol
 
 The take-offer use case ends when the taker confirms on the review step. At that point
-the use case hands the trade domain (`MuSigService.takerCreatesProtocol`) a fully
+the use case hands the trade domain (`MuSigService.takeOffer`) a fully
 validated input set:
 
 * the taken offer

@@ -61,6 +61,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static bisq.trade.mu_sig_v2.MuSigPersistenceTestSupport.initialRecord;
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.executionState;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.restoreTrade;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.runNextRetry;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.savedRecord;
@@ -192,7 +193,7 @@ class MuSigTradeRecoveryTest extends MuSigSellerAsTakerFixture {
 
             assertSame(savedTrade, await(restored));
             await(confirmation);
-            assertInstanceOf(DepositTxConfirmed.class, service.getTradeReadModel(TRADE_ID).getExecutionState());
+            assertInstanceOf(DepositTxConfirmed.class, executionState(service, TRADE_ID));
         } finally {
             release.countDown();
         }

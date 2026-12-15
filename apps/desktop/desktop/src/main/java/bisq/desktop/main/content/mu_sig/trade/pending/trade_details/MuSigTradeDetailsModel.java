@@ -21,7 +21,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.common.view.NavigationModel;
 import bisq.desktop.navigation.NavigationTarget;
-import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -32,7 +32,7 @@ import java.util.Optional;
 @Getter
 @Setter
 class MuSigTradeDetailsModel extends NavigationModel {
-    private MuSigTrade trade;
+    private MuSigTradeReadModel trade;
     private MuSigOpenTradeChannel channel;
     private MuSigContract contract;
 

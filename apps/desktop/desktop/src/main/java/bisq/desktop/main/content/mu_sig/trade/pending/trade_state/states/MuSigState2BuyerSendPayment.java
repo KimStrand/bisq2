@@ -33,8 +33,9 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.components.controls.validator.SettableErrorValidator;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
+import bisq.mu_sig.MuSigService;
 import bisq.support.moderator.ModerationRequestService;
-import bisq.trade.mu_sig.MuSigTrade;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
 import bisq.user.profile.UserProfile;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.beans.property.BooleanProperty;
@@ -56,7 +57,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
     private final Controller controller;
 
     public MuSigState2BuyerSendPayment(ServiceProvider serviceProvider,
-                                       MuSigTrade trade,
+                                       MuSigTradeReadModel trade,
                                        MuSigOpenTradeChannel channel) {
         controller = new Controller(serviceProvider, trade, channel);
     }
@@ -67,17 +68,19 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
 
     private static class Controller extends MuSigBaseState.Controller<Model, View> {
         private final ModerationRequestService moderationRequestService;
+        private final MuSigService muSigService;
 
         private Controller(ServiceProvider serviceProvider,
-                           MuSigTrade trade,
+                           MuSigTradeReadModel trade,
                            MuSigOpenTradeChannel channel) {
             super(serviceProvider, trade, channel);
 
             moderationRequestService = serviceProvider.getSupportService().getModerationRequestService();
+            muSigService = serviceProvider.getMuSigService();
         }
 
         @Override
-        protected Model createModel(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model createModel(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             return new Model(trade, channel);
         }
 
@@ -90,9 +93,9 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         public void onActivate() {
             super.onActivate();
 
-            MuSigTrade trade = model.getTrade();
+            MuSigTradeReadModel trade = model.getTrade();
 
-            AccountPayload<?> peersAccountPayload = trade.getPeer().getAccountPayload().orElseThrow();
+            AccountPayload<?> peersAccountPayload = trade.getPeerAccountPayload().orElseThrow();
             if (muSigService.isAccountDataBanned(peersAccountPayload)) {
                 model.getConfirmFiatSentButtonDisabled().set(true);
                 model.getAccountDataBannedValidator().setIsInvalid(true);
@@ -112,7 +115,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
 
             model.setSellersAccountData(peersAccountPayload.getAccountDataDisplayString());
 
-            AccountPayload<?> myAccountPayload = trade.getMyself().getAccountPayload().orElseThrow();
+            AccountPayload<?> myAccountPayload = trade.getMyAccountPayload();
             PaymentRail paymentRail = myAccountPayload.getPaymentMethod().getPaymentRail();
             Set<Account<? extends PaymentMethod<?>, ?>> accountsWithSamePaymentRail = accountService.findAccountsForPaymentRail(paymentRail);
             Optional<Account<? extends PaymentMethod<?>, ?>> myAccount = accountService.findAccount(myAccountPayload);
@@ -148,10 +151,8 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         }
 
         private void onConfirmFiatSent() {
-            if (TradeExceptionHandler.run(() -> muSigTradeService.paymentInitiated(model.getTrade()))) {
-                sendTradeLogMessage(Res.encode("muSig.trade.state.phase2a.tradeLogMessage.buyer",
-                        model.getChannel().getMyUserIdentity().getUserName(), model.getQuoteCode()));
-            }
+            // The protocol sends the trade log message.
+            TradeExceptionHandler.handle(tradeService.paymentInitiated(model.getTrade().getId()));
         }
     }
 
@@ -170,7 +171,7 @@ public class MuSigState2BuyerSendPayment extends MuSigBaseState {
         @Setter
         private String headline;
 
-        protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             super(trade, channel);
         }
     }

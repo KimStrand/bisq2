@@ -22,7 +22,6 @@ import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.common.monetary.Monetary;
 import bisq.desktop.common.view.Model;
 import bisq.offer.mu_sig.MuSigOffer;
-import bisq.trade.mu_sig.MuSigTrade;
 import bisq.user.profile.UserProfile;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -43,8 +42,6 @@ class MuSigTakeOfferReviewModel implements Model {
 
     @Setter
     private MuSigOffer muSigOffer;
-    @Setter
-    private MuSigTrade muSigTrade;
     @Setter
     private UserProfile peersUserProfile;
     @Setter
@@ -100,7 +97,6 @@ class MuSigTakeOfferReviewModel implements Model {
 
     void reset() {
         muSigOffer = null;
-        muSigTrade = null;
         peersUserProfile = null;
         paymentMethodNames = null;
         takersPaymentMethodSpec = null;

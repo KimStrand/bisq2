@@ -36,13 +36,16 @@ final class MuSigTradeUpdateListener implements SnapshotListener<StateMachineSna
     private final MuSigTradeReadModelStore readModelStore;
     private final MuSigTakenOfferRemoval takenOfferRemoval;
     private final MuSigPeerContactAddition peerContactAddition;
+    private final MuSigArchivedTradeChatLeave archivedTradeChatLeave;
 
     MuSigTradeUpdateListener(MuSigTradeReadModelStore readModelStore,
                              MuSigTakenOfferRemoval takenOfferRemoval,
-                             MuSigPeerContactAddition peerContactAddition) {
+                             MuSigPeerContactAddition peerContactAddition,
+                             MuSigArchivedTradeChatLeave archivedTradeChatLeave) {
         this.readModelStore = readModelStore;
         this.takenOfferRemoval = takenOfferRemoval;
         this.peerContactAddition = peerContactAddition;
+        this.archivedTradeChatLeave = archivedTradeChatLeave;
     }
 
     @Override
@@ -51,7 +54,7 @@ final class MuSigTradeUpdateListener implements SnapshotListener<StateMachineSna
                         Optional<RuntimeException> setupFailure) {
         MuSigV2Trade<?> trade = snapshot.document();
         try {
-            readModelStore.onSnapshot(snapshot, persistenceFailure, setupFailure);
+            readModelStore.onTradeUpdated(snapshot, persistenceFailure, setupFailure);
         } catch (RuntimeException failure) {
             log.warn("Updating the read model failed for trade {}", StringUtils.sanitizeForLog(trade.getId()), failure);
         }
@@ -65,6 +68,16 @@ final class MuSigTradeUpdateListener implements SnapshotListener<StateMachineSna
         } catch (RuntimeException failure) {
             log.warn("Adding the peer to the contact list failed for trade {}. The trade is unaffected.",
                     StringUtils.sanitizeForLog(trade.getId()), failure);
+        }
+        // Only a saved archive may leave the chat. After a failed save the lane publishes the state from memory, and a
+        // restart would restore the trade as it was before the archive. The lane publishes again after the save.
+        if (persistenceFailure.isEmpty()) {
+            try {
+                archivedTradeChatLeave.onTradeUpdated(trade);
+            } catch (RuntimeException failure) {
+                log.warn("Leaving the chat of archived trade {} failed. The trade is unaffected.",
+                        StringUtils.sanitizeForLog(trade.getId()), failure);
+            }
         }
     }
 }

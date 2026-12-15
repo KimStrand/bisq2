@@ -36,13 +36,13 @@ import bisq.desktop.main.content.mu_sig.offer.draft.components.MuSigReviewDataDi
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
+import bisq.mu_sig.TakeOffer;
 import bisq.offer.Direction;
 import bisq.offer.amount.OfferAmountFormatter;
 import bisq.offer.amount.OfferAmountUtil;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.use_case.take_offer.TakeOfferUseCase;
 import bisq.offer.options.OfferOptionUtil;
-import bisq.offer.price.PriceUtil;
 import bisq.offer.price.spec.FloatPriceSpec;
 import bisq.offer.price.spec.MarketPriceSpec;
 import bisq.offer.price.spec.PriceSpec;
@@ -55,8 +55,8 @@ import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.trade.TradeRestrictedException;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.protocol.MuSigV2FailureDetails;
 import bisq.user.banned.BannedUserService;
 import bisq.user.banned.RateLimitExceededException;
 import bisq.user.banned.UserProfileBannedException;
@@ -67,6 +67,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -88,9 +90,10 @@ public class MuSigTakeOfferReviewController implements Controller {
     private final MuSigReviewDataDisplay muSigReviewDataDisplay;
     private final MuSigService muSigService;
     private final DontShowAgainService dontShowAgainService;
-    private Pin errorMessagePin, peersErrorMessagePin;
+    private Pin myFailurePin, peerFailurePin;
     private UIScheduler timeoutScheduler;
-    private UIScheduler delayedSuccessScheduler;
+    // The attempt which the screen shows. The callbacks of an earlier attempt do nothing.
+    private CompletableFuture<MuSigTradeReadModel> takeOfferAttempt;
 
     public MuSigTakeOfferReviewController(ServiceProvider serviceProvider,
                                           TakeOfferUseCase takeOfferService,
@@ -238,183 +241,121 @@ public class MuSigTakeOfferReviewController implements Controller {
                     .show();
             return;
         }
-        Monetary takersBaseSideAmount = handoff.baseSideAmount();
-        Monetary takersQuoteSideAmount = handoff.quoteSideAmount();
-        long marketPrice = handoff.marketPrice();
+        TakeOffer takeOffer = new TakeOffer(userIdentityService.getSelectedUserIdentity(),
+                muSigOffer,
+                handoff.baseSideAmount(),
+                handoff.quoteSideAmount(),
+                paymentMethodSpec,
+                takersAccount,
+                handoff.marketPrice());
 
-        try {
-            UserIdentity takerIdentity = userIdentityService.getSelectedUserIdentity();
-            MuSigProtocol muSigProtocol = muSigService.takerCreatesProtocol(takerIdentity,
-                    muSigOffer,
-                    takersBaseSideAmount,
-                    takersQuoteSideAmount,
-                    paymentMethodSpec,
-                    takersAccount,
-                    marketPrice);
-            MuSigTrade trade = muSigProtocol.getTrade();
-            model.setMuSigTrade(trade);
-            muSigService.createMuSigOpenTradeChannel(trade, takerIdentity);
-
+        // A failure of an earlier attempt must not act on this one.
+        unbindFailurePins();
+        // The status stops a second submission while this one runs. A failure shows the buttons again.
+        mainButtonsVisibleHandler.accept(false);
+        model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SENT);
+        CompletableFuture<MuSigTradeReadModel> attempt = muSigService.takeOffer(takeOffer);
+        takeOfferAttempt = attempt;
+        if (timeoutScheduler != null) {
+            timeoutScheduler.stop();
+        }
+        timeoutScheduler = UIScheduler.run(() -> {
+                    if (takeOfferAttempt != attempt) {
+                        return;
+                    }
+                    closeAndNavigateToHandler.accept(NavigationTarget.MU_SIG);
+                    new Popup().warning(Res.get("muSig.offer.taker.timeout.warning", 150)).show();
+                })
+                .after(150, TimeUnit.SECONDS);
+        // The future completes when the trade is saved, its chat is set up and the request to the maker is
+        // on its way. It does not wait for the maker.
+        attempt.whenComplete((readModel, failure) -> UIThread.run(() -> {
+            if (takeOfferAttempt != attempt) {
+                return;
+            }
             if (timeoutScheduler != null) {
                 timeoutScheduler.stop();
             }
-            timeoutScheduler = UIScheduler.run(() -> {
-                        if (model.getMuSigTrade() != trade) {
-                            return;
-                        }
-                        closeAndNavigateToHandler.accept(NavigationTarget.MU_SIG);
-                        new Popup().warning(Res.get("muSig.offer.taker.timeout.warning", 150)).show();
-                    })
-                    .after(150, TimeUnit.SECONDS);
-            // We have 120 seconds socket timeout, so we should never
-            // get triggered here, as the message will be sent as mailbox message
-
-            // A previous attempt's callbacks must not act on this attempt (retry case): the
-            // unbind below stops future notifications, but a runnable the old observer already
-            // queued on the JavaFX thread still runs afterwards - every deferred callback
-            // therefore re-checks that its trade is still the current attempt before touching
-            // the shared schedulers, status or popups.
-            if (errorMessagePin != null) {
-                errorMessagePin.unbind();
+            if (failure != null) {
+                resetTakeOfferStatusOnFailure();
+                showTakeOfferRejection(muSigOffer,
+                        failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure);
+                return;
             }
-            if (peersErrorMessagePin != null) {
-                peersErrorMessagePin.unbind();
-            }
-            errorMessagePin = trade.errorMessageObservable().addObserver(errorMessage -> {
-                        if (errorMessage != null) {
-                            UIThread.run(() -> {
-                                if (model.getMuSigTrade() != trade) {
-                                    return;
-                                }
-                                resetTakeOfferStatusOnFailure();
-                                if (trade.getTradeProtocolFailure() == null || trade.getTradeProtocolFailure().isUnexpected()) {
-                                    String errorStackTrace = trade.getErrorStackTrace() != null ? StringUtils.truncate(trade.getErrorStackTrace(), 2000) : "";
-                                    new Popup().error(Res.get("muSig.trade.pending.failed.errorPopup.message",
-                                                    errorMessage,
-                                                    errorStackTrace))
-                                            .show();
-                                } else {
-                                    new Popup().headline(Res.get("muSig.trade.pending.failure.popup.headline"))
-                                            .failure(Res.get("muSig.trade.pending.failure.popup.message.header"),
-                                                    errorMessage,
-                                                    Res.get("muSig.trade.pending.failure.popup.message.footer"))
-                                            .show();
-                                }
-                            });
-                        }
-                    }
-            );
-            peersErrorMessagePin = trade.peersErrorMessageObservable().addObserver(peersErrorMessage -> {
-                        if (peersErrorMessage != null) {
-                            UIThread.run(() -> {
-                                if (model.getMuSigTrade() != trade) {
-                                    return;
-                                }
-                                resetTakeOfferStatusOnFailure();
-                                if (trade.getPeersTradeProtocolFailure() == null || trade.getPeersTradeProtocolFailure().isUnexpected()) {
-                                    String errorStackTrace = trade.getPeersErrorStackTrace() != null ? StringUtils.truncate(trade.getPeersErrorStackTrace(), 2000) : "";
-                                    new Popup().error(Res.get("muSig.trade.pending.failedAtPeer.errorPopup.message",
-                                                    peersErrorMessage,
-                                                    errorStackTrace))
-                                            .show();
-                                } else {
-                                    new Popup().headline(Res.get("muSig.trade.pending.failure.popup.headline.atPeer"))
-                                            .failure(Res.get("muSig.trade.pending.failure.popup.message.header"),
-                                                    peersErrorMessage,
-                                                    Res.get("muSig.trade.pending.failure.popup.message.footer"))
-                                            .show();
-                                }
-                            });
-                        }
-                    }
-            );
-
-            // Start the protocol
-            muSigService.takeOffer(trade);
-
-            // Hide the navigation buttons only after the synchronous validation passed, so an abort
-            // above leaves the overlay with its Close button intact.
-            mainButtonsVisibleHandler.accept(false);
-
-            // todo We send the protocol message and log message inside the protocol handler and don't have an easy way
-            //  to get notified about the delivery state.
-            model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SENT);
-            // todo simulate a small delay until we have a solution for the above issue
-            if (delayedSuccessScheduler != null) {
-                delayedSuccessScheduler.stop();
-            }
-            delayedSuccessScheduler = UIScheduler.run(() -> {
-                if (model.getMuSigTrade() != trade) {
-                    return;
-                }
-                if (trade.getErrorMessage() != null || trade.getPeersErrorMessage() != null) {
-                    // The maker rejected the take offer; the error observer already informed the user.
-                    return;
-                }
-                // The attempt succeeded; the timeout must not navigate away from the success
-                // screen later with a warning about this same attempt.
-                if (timeoutScheduler != null) {
-                    timeoutScheduler.stop();
-                }
+            // A rejection by the maker or a later failure can arrive while the success screen is shown.
+            myFailurePin = readModel.myFailureObservable().addObserver(details ->
+                    details.ifPresent(failureDetails -> UIThread.run(() -> onTradeFailure(attempt, failureDetails, false))));
+            peerFailurePin = readModel.peerFailureObservable().addObserver(details ->
+                    details.ifPresent(failureDetails -> UIThread.run(() -> onTradeFailure(attempt, failureDetails, true))));
+            if (readModel.getMyFailure().isEmpty() && readModel.getPeerFailure().isEmpty()) {
                 model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.SUCCESS);
-            }).after(200);
-        } catch (TradeRestrictedException e) {
-            // The timeout scheduler and error observers were already set up above; release them so
-            // the aborted attempt cannot fire the timeout navigation later or stack observers on retry.
-            if (timeoutScheduler != null) {
-                timeoutScheduler.stop();
             }
-            if (errorMessagePin != null) {
-                errorMessagePin.unbind();
-                errorMessagePin = null;
+        }));
+    }
+
+    private void showTakeOfferRejection(MuSigOffer muSigOffer, Throwable cause) {
+        if (cause instanceof TradeRestrictedException exception) {
+            new Popup().warning(TradeExceptionHandler.localizedMessage(exception)).show();
+        } else if (cause instanceof UserProfileBannedException exception) {
+            if (muSigOffer.getMakersUserProfileId().equals(exception.getUserProfileId())) {
+                new Popup().warning(Res.get("muSig.offer.taker.banned.maker.warning")).show();
+            } else {
+                // We do not inform banned users about being banned
+                log.debug("Takers user profile was banned");
             }
-            if (peersErrorMessagePin != null) {
-                peersErrorMessagePin.unbind();
-                peersErrorMessagePin = null;
+        } else if (cause instanceof UserProfileIgnoredException) {
+            new Popup().warning(Res.get("muSig.offer.taker.ignored.maker.warning")).show();
+        } else if (cause instanceof RateLimitExceededException exception) {
+            if (muSigOffer.getMakersUserProfileId().equals(exception.getUserProfileId())) {
+                new Popup().warning(Res.get("muSig.offer.taker.rateLimitsExceeded.maker.warning")).show();
+            } else {
+                String exceedsLimitInfo = bannedUserService.getExceedsLimitInfo(exception.getUserProfileId())
+                        .orElseGet(() -> Res.get("data.na"));
+                new Popup().warning(Res.get("muSig.offer.taker.rateLimitsExceeded.taker.warning", exceedsLimitInfo)).show();
             }
-            UIThread.run(() -> new Popup().warning(TradeExceptionHandler.localizedMessage(e)).show());
-        } catch (UserProfileBannedException e) {
-            UIThread.run(() -> {
-                if (muSigOffer.getMakersUserProfileId().equals(e.getUserProfileId())) {
-                    new Popup().warning(Res.get("muSig.offer.taker.banned.maker.warning")).show();
-                } else {
-                    // We do not inform banned users about being banned
-                    log.debug("Takers user profile was banned");
-                }
-            });
-        } catch (UserProfileIgnoredException e) {
-            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.ignored.maker.warning")).show());
-        } catch (RateLimitExceededException e) {
-            UIThread.run(() -> {
-                if (muSigOffer.getMakersUserProfileId().equals(e.getUserProfileId())) {
-                    new Popup().warning(Res.get("muSig.offer.taker.rateLimitsExceeded.maker.warning")).show();
-                } else {
-                    String exceedsLimitInfo = bannedUserService.getExceedsLimitInfo(e.getUserProfileId()).orElseGet(() -> Res.get("data.na"));
-                    new Popup().warning(Res.get("muSig.offer.taker.rateLimitsExceeded.taker.warning", exceedsLimitInfo)).show();
-                }
-            });
-        } catch (NoMuSigMediatorAvailableException e) {
-            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.noMediatorAvailable.warning")).show());
-        } catch (NoMuSigArbitratorAvailableException e) {
-            UIThread.run(() -> new Popup().warning(Res.get("muSig.offer.taker.noArbitratorAvailable.warning")).show());
-        } catch (RuntimeException e) {
-            // Any other synchronous failure (e.g. channel creation failing because the maker
-            // profile is gone) must release this attempt like the named business exceptions do,
-            // so the aborted attempt cannot fire the timeout later or stack observers on retry.
-            // The trade may already be persisted at this point; that residue is protocol-level
-            // and surfaces like any other failed take attempt.
-            if (timeoutScheduler != null) {
-                timeoutScheduler.stop();
-            }
-            if (errorMessagePin != null) {
-                errorMessagePin.unbind();
-                errorMessagePin = null;
-            }
-            if (peersErrorMessagePin != null) {
-                peersErrorMessagePin.unbind();
-                peersErrorMessagePin = null;
-            }
-            throw e;
+        } else if (cause instanceof NoMuSigMediatorAvailableException) {
+            new Popup().warning(Res.get("muSig.offer.taker.noMediatorAvailable.warning")).show();
+        } else if (cause instanceof NoMuSigArbitratorAvailableException) {
+            new Popup().warning(Res.get("muSig.offer.taker.noArbitratorAvailable.warning")).show();
+        } else {
+            log.error("Taking the offer failed", cause);
+            new Popup().error(cause).show();
+        }
+    }
+
+    private void onTradeFailure(CompletableFuture<MuSigTradeReadModel> attempt,
+                                MuSigV2FailureDetails details,
+                                boolean atPeer) {
+        if (takeOfferAttempt != attempt) {
+            return;
+        }
+        resetTakeOfferStatusOnFailure();
+        if (details.tradeProtocolFailure().isUnexpected()) {
+            String key = atPeer
+                    ? "muSig.trade.pending.failedAtPeer.errorPopup.message"
+                    : "muSig.trade.pending.failed.errorPopup.message";
+            new Popup().error(Res.get(key, details.errorMessage(), StringUtils.truncate(details.errorStackTrace(), 2000)))
+                    .show();
+        } else {
+            String headline = atPeer
+                    ? "muSig.trade.pending.failure.popup.headline.atPeer"
+                    : "muSig.trade.pending.failure.popup.headline";
+            new Popup().headline(Res.get(headline))
+                    .failure(Res.get("muSig.trade.pending.failure.popup.message.header"),
+                            details.errorMessage(),
+                            Res.get("muSig.trade.pending.failure.popup.message.footer"))
+                    .show();
+        }
+    }
+
+    private void unbindFailurePins() {
+        if (myFailurePin != null) {
+            myFailurePin.unbind();
+            myFailurePin = null;
+        }
+        if (peerFailurePin != null) {
+            peerFailurePin.unbind();
+            peerFailurePin = null;
         }
     }
 
@@ -425,9 +366,6 @@ public class MuSigTakeOfferReviewController implements Controller {
     private void resetTakeOfferStatusOnFailure() {
         if (timeoutScheduler != null) {
             timeoutScheduler.stop();
-        }
-        if (delayedSuccessScheduler != null) {
-            delayedSuccessScheduler.stop();
         }
         mainButtonsVisibleHandler.accept(true);
         model.getTakeOfferStatus().set(MuSigTakeOfferReviewModel.TakeOfferStatus.NOT_STARTED);
@@ -514,17 +452,11 @@ public class MuSigTakeOfferReviewController implements Controller {
             fixTradeAmountPin.unbind();
             fixTradeAmountPin = null;
         }
-        if (errorMessagePin != null) {
-            errorMessagePin.unbind();
-        }
-        if (peersErrorMessagePin != null) {
-            peersErrorMessagePin.unbind();
-        }
+        // The callbacks of a running attempt do nothing after the screen is closed.
+        takeOfferAttempt = null;
+        unbindFailurePins();
         if (timeoutScheduler != null) {
             timeoutScheduler.stop();
-        }
-        if (delayedSuccessScheduler != null) {
-            delayedSuccessScheduler.stop();
         }
     }
 

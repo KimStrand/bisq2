@@ -29,6 +29,7 @@ import bisq.offer.Direction;
 import bisq.persistence.Persistence;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.TradeRole;
+import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
 import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
@@ -80,12 +81,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.executionState;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.runNextRetry;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.savedRecord;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.serviceWithCapturedTimers;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.serviceWithClock;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.submitMessage;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.whenExecutionState;
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.whenValue;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.whenReadModel;
 import static bisq.trade.mu_sig_v2.MuSigV2TradeTestFactory.initializeTrade;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -158,14 +161,14 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
         try {
             assertTrue(entered.await(10, TimeUnit.SECONDS));
             var readModel = await(whenReadModel(service, TRADE_ID));
-            assertInstanceOf(Init.class, readModel.getExecutionState());
+            assertInstanceOf(Init.class, executionState(service, TRADE_ID));
             assertFalse(preparation.isDone());
             release.countDown();
             var created = await(preparation);
             assertEquals(TAKE_OFFER_DATE, created.getContract().getTakeOfferDate());
             assertEquals(TRADE_ID, created.getId());
             assertInstanceOf(TradeInitialized.class, created.getExecution().state());
-            assertInstanceOf(TradeInitialized.class, readModel.getExecutionState());
+            assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
             assertSame(readModel, service.getTradeReadModel(TRADE_ID));
             assertSame(created, savedRecord(service, TRADE_ID).trade());
             verify(blockingStub(), times(1)).initTrade(any());
@@ -204,7 +207,7 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
 
             initialSave.complete(null);
             await(confirmation.get());
-            assertInstanceOf(TradeInitialized.class, readModel.getExecutionState());
+            assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
             assertEquals(List.of(readModel), List.copyOf(models));
             assertSame(readModel, service.getTradeReadModels().get(TRADE_ID));
 
@@ -240,14 +243,15 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
         var readModel = service.getTradeReadModel(TRADE_ID);
         assertEquals(Optional.of("Chat write failed"), readModel.getPreparationError());
         assertTrue(readModel.getPersistenceError().isEmpty());
-        assertInstanceOf(Init.class, readModel.getExecutionState());
+        assertInstanceOf(Init.class, executionState(service, TRADE_ID));
         verify(blockingStub(), never()).initTrade(any());
 
         runNextRetry(retries);
+        await(whenValue(readModel.preparationErrorObservable(), Optional::isEmpty));
         await(whenExecutionState(service, TRADE_ID, TradeInitialized.class));
 
         assertTrue(readModel.getPreparationError().isEmpty());
-        assertInstanceOf(TradeInitialized.class, readModel.getExecutionState());
+        assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
         verify(blockingStub(), times(1)).initTrade(any());
     }
 
@@ -268,11 +272,12 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
         verify(blockingStub(), never()).initTrade(any());
 
         runNextRetry(retries);
+        await(whenValue(readModel.persistenceErrorObservable(), Optional::isEmpty));
         await(whenExecutionState(service, TRADE_ID, TradeInitialized.class));
 
         assertTrue(readModel.getPersistenceError().isEmpty());
         assertTrue(readModel.getPreparationError().isEmpty());
-        assertInstanceOf(TradeInitialized.class, readModel.getExecutionState());
+        assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
     }
 
     @Test
@@ -286,7 +291,7 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
         var thrown = assertThrows(ExecutionException.class, () -> await(preparation));
         assertSame(failure, ExceptionUtil.getRootCause(thrown));
         var readModel = service.getTradeReadModel(TRADE_ID);
-        assertInstanceOf(TradeInitialized.class, readModel.getExecutionState());
+        assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
         assertTrue(readModel.getPreparationError().isEmpty());
         assertTrue(readModel.getPersistenceError().isEmpty());
         assertEquals(1, savedRecord(service, TRADE_ID).pendingEffects().size());
@@ -415,7 +420,7 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
             assertInstanceOf(TradeInitialized.class, await(slow).getExecution().state());
             await(sameTradeMessage);
             assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
-                    service.getTradeReadModel(TRADE_ID).getExecutionState());
+                    executionState(service, TRADE_ID));
         } finally {
             release.countDown();
         }
@@ -599,7 +604,7 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
         await(paymentReady);
         await(service.paymentReceiptConfirmed(TRADE_ID));
         await(closed);
-        assertInstanceOf(TradeClosed.class, service.getTradeReadModel(TRADE_ID).getExecutionState());
+        assertInstanceOf(TradeClosed.class, executionState(service, TRADE_ID));
         for (var delivery : deliveries) {
             await(delivery);
         }
@@ -696,7 +701,7 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
                 initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload)));
         assertInstanceOf(Failed.class,
                 await(whenExecutionState(service, TRADE_ID, Failed.class)));
-        assertInstanceOf(Failed.class, service.getTradeReadModel(TRADE_ID).getExecutionState());
+        assertInstanceOf(Failed.class, executionState(service, TRADE_ID));
         assertInstanceOf(IllegalArgumentException.class, assertThrows(ExecutionException.class,
                 () -> await(initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload)))).getCause());
     }
@@ -732,6 +737,8 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
             var queued = submitMessage(service, setupMessage());
             var stopped = service.shutdown();
             assertFalse(stopped.isDone());
+            // Accepted work still runs and calls the backend.
+            verify(grpcClient, never()).shutdown();
             assertFailure(RejectedExecutionException.class, service.onDepositTxConfirmed(TRADE_ID));
             assertInstanceOf(RejectedExecutionException.class, assertThrows(ExecutionException.class,
                 () -> await(initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload)))).getCause());
@@ -740,8 +747,9 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
             await(started);
             await(queued);
             assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class,
-                    service.getTradeReadModel(TRADE_ID).getExecutionState());
+                    executionState(service, TRADE_ID));
             assertTrue(stopped.get(10, TimeUnit.SECONDS));
+            verify(grpcClient).shutdown();
             assertTrue(service.shutdown().get(10, TimeUnit.SECONDS));
             assertFailure(RejectedExecutionException.class, service.initialize());
         } finally {
@@ -783,11 +791,44 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
 
             await(deposit);
             await(accountReceived);
-            assertInstanceOf(AccountPayloadReceived.class, service.getTradeReadModel(TRADE_ID).getExecutionState());
+            assertInstanceOf(AccountPayloadReceived.class, executionState(service, TRADE_ID));
             assertTrue(stopped.get(10, TimeUnit.SECONDS));
             assertTrue(subscription.get().isCancelled());
         } finally {
             release.countDown();
+        }
+    }
+
+    @Test
+    void theServiceStartsItsBackendClientOnceAndStopsItOnce() throws Exception {
+        assertTrue(service.initialize().get(10, TimeUnit.SECONDS));
+        verify(grpcClient, times(1)).initialize();
+        verify(grpcClient, never()).shutdown();
+
+        assertTrue(service.shutdown().get(10, TimeUnit.SECONDS));
+        assertTrue(service.shutdown().get(10, TimeUnit.SECONDS));
+
+        verify(grpcClient, times(1)).shutdown();
+    }
+
+    @Test
+    void aClientWhichDoesNotStartStopsTheStartBeforeAnyLaneOrListener() throws Exception {
+        var failing = mock(MusigGrpcClient.class);
+        when(failing.initialize()).thenThrow(new IllegalStateException("Cannot create backend channel"));
+        when(failing.shutdown()).thenReturn(CompletableFuture.completedFuture(true));
+        var notStarted = mock(MusigGrpcClient.class);
+        when(notStarted.initialize()).thenReturn(CompletableFuture.completedFuture(false));
+        when(notStarted.shutdown()).thenReturn(CompletableFuture.completedFuture(true));
+        for (var client : List.of(failing, notStarted)) {
+            var other = serviceWithClock(services, client, serviceClock);
+            try {
+                assertFailure(IllegalStateException.class, other.initialize());
+                assertFailure(IllegalStateException.class, other.initialize());
+                verify(client, times(1)).initialize();
+                verify(services.getNetworkService(), never()).subscribeToConfidentialMessages(other);
+            } finally {
+                assertTrue(other.shutdown().get(10, TimeUnit.SECONDS));
+            }
         }
     }
 

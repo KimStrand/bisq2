@@ -22,23 +22,29 @@ import bisq.common.observable.ReadOnlyObservable;
 import bisq.common.observable.map.HashMapObserver;
 import bisq.common.threading.ExecutorFactory;
 import bisq.common.timer.Clock;
+import bisq.common.timer.SystemClock;
 import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationClosedMessage;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.ServiceProvider;
+import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
+import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Progress;
 import bisq.trade.mu_sig_v2.protocol.MuSigV2Trade;
 import bisq.trade.mu_sig_v2.protocol.execution.MuSigTradeExecutionState;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -52,14 +58,40 @@ import static org.mockito.Mockito.when;
 
 /** Helpers for service inputs, initialization and observing published trade results in tests. */
 public final class MuSigTradeServiceTestSupport {
+    private static final Map<Class<? extends MuSigTradeExecutionState>, Progress> PROGRESS_BY_STATE = Map.of(
+            MuSigTradeExecutionState.AccountPayloadReceived.class, Progress.ACCOUNT_PAYLOAD_RECEIVED,
+            MuSigTradeExecutionState.DepositTxConfirmed.class, Progress.DEPOSIT_TX_CONFIRMED,
+            MuSigTradeExecutionState.PaymentInitiated.class, Progress.PAYMENT_INITIATED,
+            MuSigTradeExecutionState.PaymentInitiatedMessageReceived.class, Progress.PAYMENT_INITIATED_MESSAGE_RECEIVED,
+            MuSigTradeExecutionState.PaymentReceiptConfirmed.class, Progress.PAYMENT_RECEIPT_CONFIRMED,
+            MuSigTradeExecutionState.CustomPayoutSigned.class, Progress.CUSTOM_PAYOUT_SIGNED,
+            MuSigTradeExecutionState.CustomPayoutClosedTrade.class, Progress.CLOSED,
+            MuSigTradeExecutionState.SellerForceClosedTrade.class, Progress.CLOSED,
+            MuSigTradeExecutionState.TradeClosed.class, Progress.CLOSED,
+            MuSigTradeExecutionState.Failed.class, Progress.FAILED);
+
     private MuSigTradeServiceTestSupport() {}
+
+    /** A service with the system clock and the given backend client. */
+    public static MuSigTradeService newService(ServiceProvider services, MusigGrpcClient grpcClient) {
+        return serviceWithClock(services, grpcClient, new SystemClock());
+    }
+
+    /** Stubs the start and the stop of a mock backend client. The service starts its client in initialize(). */
+    public static MusigGrpcClient startableClient(MusigGrpcClient grpcClient) {
+        when(grpcClient.initialize()).thenReturn(CompletableFuture.completedFuture(true));
+        when(grpcClient.shutdown()).thenReturn(CompletableFuture.completedFuture(true));
+        return grpcClient;
+    }
 
     public static MuSigTradeService serviceWithClock(ServiceProvider services,
                                                      MusigGrpcClient grpcClient,
                                                      Clock clock) {
         return new MuSigTradeService(services, grpcClient, AppType.DESKTOP,
                 clock,
-                ExecutorFactory.newSingleThreadScheduledExecutor("MuSigTradeServiceV2-timers"));
+                ExecutorFactory.newSingleThreadScheduledExecutor("MuSigTradeServiceV2-timers"),
+                mock(MuSigTraderMediationService.class),
+                mock(MuSigTraderArbitrationService.class));
     }
 
     /** Runs business deadlines normally while giving tests control over retry delivery. */
@@ -70,7 +102,9 @@ public final class MuSigTradeServiceTestSupport {
         var realTimers = ExecutorFactory.newSingleThreadScheduledExecutor("MuSigTradeServiceV2-timers");
         var timerExecutor = mock(ScheduledExecutorService.class, delegatesTo(realTimers));
         captureRetries(timerExecutor, retries);
-        return new MuSigTradeService(services, grpcClient, AppType.DESKTOP, clock, timerExecutor);
+        return new MuSigTradeService(services, grpcClient, AppType.DESKTOP, clock, timerExecutor,
+                mock(MuSigTraderMediationService.class),
+                mock(MuSigTraderArbitrationService.class));
     }
 
     /**
@@ -90,6 +124,18 @@ public final class MuSigTradeServiceTestSupport {
                                                               Clock clock,
                                                               List<Runnable> timers,
                                                               BlockingQueue<Runnable> retries) {
+        return serviceWithCapturedTimers(services, grpcClient, clock, timers, retries,
+                mock(MuSigTraderMediationService.class),
+                mock(MuSigTraderArbitrationService.class));
+    }
+
+    public static MuSigTradeService serviceWithCapturedTimers(ServiceProvider services,
+                                                              MusigGrpcClient grpcClient,
+                                                              Clock clock,
+                                                              List<Runnable> timers,
+                                                              BlockingQueue<Runnable> retries,
+                                                              MuSigTraderMediationService mediationService,
+                                                              MuSigTraderArbitrationService arbitrationService) {
         var timerExecutor = mock(ScheduledExecutorService.class, org.mockito.Mockito.RETURNS_MOCKS);
         when(timerExecutor.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS)))
                 .thenAnswer(invocation -> {
@@ -97,7 +143,9 @@ public final class MuSigTradeServiceTestSupport {
                     return mock(ScheduledFuture.class);
                 });
         captureRetries(timerExecutor, retries);
-        return new MuSigTradeService(services, grpcClient, AppType.DESKTOP, clock, timerExecutor);
+        return new MuSigTradeService(services, grpcClient, AppType.DESKTOP, clock, timerExecutor,
+                mediationService,
+                arbitrationService);
     }
 
     private static void captureRetries(ScheduledExecutorService timerExecutor, BlockingQueue<Runnable> retries) {
@@ -193,11 +241,41 @@ public final class MuSigTradeServiceTestSupport {
         return completion;
     }
 
+    /**
+     * Waits until the state is saved and its outgoing work was started. The read model publishes a new progress after
+     * that work. The steps of the deposit setup share one progress, so for them the saved record must have no pending
+     * effect left.
+     */
     public static CompletableFuture<MuSigTradeExecutionState> whenExecutionState(
             MuSigTradeService service,
             String tradeId,
             Class<? extends MuSigTradeExecutionState> stateType) {
+        var progress = PROGRESS_BY_STATE.get(stateType);
+        if (progress == null) {
+            return whenReadModel(service, tradeId).thenCompose(model -> CompletableFuture.supplyAsync(() -> {
+                try {
+                    return awaitSavedRecord(service, tradeId, record -> record.pendingEffects().isEmpty() &&
+                            stateType.isInstance(record.trade().getExecution().state()))
+                            .trade().getExecution().state();
+                } catch (InterruptedException exception) {
+                    throw new IllegalStateException(exception);
+                }
+            }));
+        }
+        var published = new AtomicReference<MuSigTradeExecutionState>();
         return whenReadModel(service, tradeId)
-                .thenCompose(model -> whenValue(model.executionStateObservable(), stateType::isInstance));
+                .thenCompose(model -> whenValue(model.progressObservable(), value -> {
+                    if (value != progress) {
+                        return false;
+                    }
+                    published.set(executionState(service, tradeId));
+                    return true;
+                }))
+                .thenApply(ignored -> published.get());
+    }
+
+    /** The saved execution state. */
+    public static MuSigTradeExecutionState executionState(MuSigTradeService service, String tradeId) {
+        return savedRecord(service, tradeId).trade().getExecution().state();
     }
 }

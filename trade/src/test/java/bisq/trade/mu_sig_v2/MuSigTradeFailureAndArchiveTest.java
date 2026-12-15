@@ -62,6 +62,10 @@ import bisq.trade.mu_sig_v2.protocol.execution.MuSigTradeExecutionState.TradeClo
 import bisq.trade.mu_sig_v2.protocol.execution.MuSigV2TradeExecutionData;
 import bisq.trade.mu_sig_v2.protocol.execution.ObserveDepositTxConfirmation;
 import bisq.trade.mu_sig_v2.protocol.execution.seller_as_taker.MuSigSellerAsTakerProtocol;
+import bisq.user.identity.UserIdentity;
+import bisq.user.identity.UserIdentityService;
+import bisq.user.profile.UserProfile;
+import bisq.user.profile.UserProfileService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -82,6 +86,7 @@ import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.savedRecord;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.serviceWithClock;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.submitMessage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,7 +94,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -191,6 +199,58 @@ class MuSigTradeFailureAndArchiveTest extends MuSigTradePersistenceFixture {
             verifyNoInteractions(backend);
         } finally {
             service.shutdown().join();
+        }
+    }
+
+    @Test
+    void archivingLeavesTheTradeChatAndARestartLeavesAChatWhichIsStillThere() throws Exception {
+        seed(initialRecord(tradeAt(new TradeClosed())));
+
+        var service = startAndAwaitRecovery(effect -> fail("Archiving must not produce effects"));
+        try {
+            verify(leavePrivateChatManager, never()).leaveChannel(any());
+            await(service.archiveTrade(tradeId));
+            verify(leavePrivateChatManager).leaveChannel(tradeChannel);
+        } finally {
+            service.shutdown().join();
+        }
+
+        // The mocked chat service still finds the chat, as after a stop between the archive and the leave.
+        clearInvocations(leavePrivateChatManager);
+        var restoredService = startAndAwaitRecovery(effect -> fail("Historical children must stay stopped"));
+        try {
+            verify(leavePrivateChatManager, atLeastOnce()).leaveChannel(tradeChannel);
+        } finally {
+            restoredService.shutdown().join();
+        }
+    }
+
+    @Test
+    void aRestartDoesNotCreateTheChatOfAnArchivedTradeAgain() throws Exception {
+        seed(initialRecord(tradeAt(new TradeClosed())));
+        var service = startAndAwaitRecovery(effect -> fail("Archiving must not produce effects"));
+        try {
+            await(service.archiveTrade(tradeId));
+        } finally {
+            service.shutdown().join();
+        }
+
+        // The chat was left. The setup could create it again, because the identity and the peer's profile are known.
+        when(tradeChannels.findChannelByTradeId(tradeId)).thenReturn(Optional.empty());
+        var identities = mock(UserIdentityService.class);
+        when(identities.findUserIdentity(any())).thenReturn(Optional.of(mock(UserIdentity.class)));
+        var profiles = mock(UserProfileService.class);
+        when(profiles.findUserProfile(any())).thenReturn(Optional.of(mock(UserProfile.class)));
+        when(services.getUserService().getUserIdentityService()).thenReturn(identities);
+        when(services.getUserService().getUserProfileService()).thenReturn(profiles);
+        clearInvocations(leavePrivateChatManager);
+
+        var restoredService = startAndAwaitRecovery(effect -> fail("Historical children must stay stopped"));
+        try {
+            verify(tradeChannels, never()).traderFindOrCreatesChannel(any(), any(), any(), any(), any());
+            verify(leavePrivateChatManager, never()).leaveChannel(any());
+        } finally {
+            restoredService.shutdown().join();
         }
     }
 
@@ -423,8 +483,15 @@ class MuSigTradeFailureAndArchiveTest extends MuSigTradePersistenceFixture {
             assertTrue(saved(service).pendingInputs().isEmpty());
             assertTrue(saved(service).pendingEffects().isEmpty());
             assertEquals(List.of(errorReport), effects);
+            // A failed trade counts as taken for its taker. An archived trade does not.
+            assertTrue(service.wasOfferAlreadyTaken(contract.getOffer(), contract.getTaker().getNetworkId()));
+            assertTrue(service.findOpenTrade(tradeId).isPresent());
+            assertFalse(service.wasOfferAlreadyTaken(contract.getOffer(), contract.getMaker().getNetworkId()));
             await(service.archiveTrade(tradeId));
             assertEquals(new MuSigTradeState.Historical(), savedRecord(service, tradeId).trade().getState());
+            assertFalse(service.wasOfferAlreadyTaken(contract.getOffer(), contract.getTaker().getNetworkId()));
+            assertTrue(service.findOpenTrade(tradeId).isEmpty());
+            assertTrue(service.getTradeReadModel(tradeId).isArchived());
             assertEquals(List.of(errorReport), effects);
             verify(backend, times(1)).signSwapTx(any());
         } finally {

@@ -18,21 +18,16 @@
 package bisq.desktop.main.content.mu_sig.trade.pending.trade_state.states;
 
 import bisq.account.AccountService;
-import bisq.account.accounts.fiat.UserDefinedFiatAccount;
-import bisq.chat.ChatService;
 import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
-import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.common.market.Market;
+import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.ServiceProvider;
 import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
-import bisq.mu_sig.MuSigService;
 import bisq.offer.mu_sig.MuSigOffer;
-import bisq.trade.mu_sig.MuSigTrade;
 import bisq.trade.mu_sig.MuSigTradeFormatter;
-import bisq.trade.mu_sig.MuSigTradeService;
-import bisq.user.identity.UserIdentityService;
+import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig_v2.MuSigTradeService;
 import javafx.geometry.Pos;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -40,32 +35,20 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Optional;
-
 @Slf4j
 public abstract class MuSigBaseState {
     protected static abstract class Controller<M extends Model, V extends View<?, ?>> implements bisq.desktop.common.view.Controller {
         protected final M model;
         @Getter
         protected final V view;
-        protected final MuSigTradeService muSigTradeService;
-        protected final MuSigService muSigService;
-        protected final ChatService chatService;
+        protected final MuSigTradeService tradeService;
         protected final AccountService accountService;
-        protected final UserIdentityService userIdentityService;
-        protected final MuSigOpenTradeChannelService channelService;
-        protected final LeavePrivateChatManager leavePrivateChatManager;
 
         protected Controller(ServiceProvider serviceProvider,
-                             MuSigTrade trade,
+                             MuSigTradeReadModel trade,
                              MuSigOpenTradeChannel channel) {
-            chatService = serviceProvider.getChatService();
-            muSigTradeService = serviceProvider.getTradeService().getMuSigTradeService();
-            muSigService = serviceProvider.getMuSigService();
+            tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
             accountService = serviceProvider.getAccountService();
-            userIdentityService = serviceProvider.getUserService().getUserIdentityService();
-            channelService = serviceProvider.getChatService().getMuSigOpenTradeChannelService();
-            leavePrivateChatManager = chatService.getLeavePrivateChatManager();
 
             model = createModel(trade, channel);
             view = createView();
@@ -73,16 +56,16 @@ public abstract class MuSigBaseState {
 
         protected abstract V createView();
 
-        protected abstract M createModel(MuSigTrade trade, MuSigOpenTradeChannel channel);
+        protected abstract M createModel(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel);
 
         @Override
         public void onActivate() {
-            MuSigTrade trade = model.getTrade();
+            MuSigContract contract = model.getTrade().getContract();
 
-            String baseSideAmount = MuSigTradeFormatter.formatBaseSideAmount(trade);
-            String formatBaseSideAmount = MuSigTradeFormatter.formatBaseSideAmountWithCode(trade);
-            String quoteSideAmount = MuSigTradeFormatter.formatQuoteSideAmount(trade);
-            String formatQuoteSideAmount = MuSigTradeFormatter.formatQuoteSideAmountWithCode(trade);
+            String baseSideAmount = MuSigTradeFormatter.formatBaseSideAmount(contract);
+            String formatBaseSideAmount = MuSigTradeFormatter.formatBaseSideAmountWithCode(contract);
+            String quoteSideAmount = MuSigTradeFormatter.formatQuoteSideAmount(contract);
+            String formatQuoteSideAmount = MuSigTradeFormatter.formatQuoteSideAmountWithCode(contract);
             if (model.getMarket().isBaseCurrencyBitcoin()) {
                 model.setBtcAmount(baseSideAmount);
                 model.setFormattedBtcAmount(formatBaseSideAmount);
@@ -99,26 +82,12 @@ public abstract class MuSigBaseState {
         @Override
         public void onDeactivate() {
         }
-
-        protected Optional<String> findUsersAccountData() {
-            return accountService
-                    .findSelectedAccount().stream()
-                    .filter(UserDefinedFiatAccount.class::isInstance)
-                    .map(UserDefinedFiatAccount.class::cast)
-                    .map(account -> account.getAccountPayload().getAccountData())
-                    .findFirst();
-        }
-
-        protected void sendTradeLogMessage(String encoded) {
-            chatService.getMuSigOpenTradeChannelService().sendTradeLogMessage(encoded, model.getChannel());
-        }
     }
 
     @Getter
     protected static class Model implements bisq.desktop.common.view.Model {
-        protected final MuSigTrade trade;
+        protected final MuSigTradeReadModel trade;
         protected final MuSigOpenTradeChannel channel;
-        protected final String quoteCode;
         protected final Market market;
         protected final String nonBtcCurrencyCode;
         @Setter
@@ -130,12 +99,11 @@ public abstract class MuSigBaseState {
         @Setter
         protected String formattedNonBtcAmount;
 
-        protected Model(MuSigTrade trade, MuSigOpenTradeChannel channel) {
+        protected Model(MuSigTradeReadModel trade, MuSigOpenTradeChannel channel) {
             this.trade = trade;
             this.channel = channel;
 
-            market = trade.getContract().getOffer().getMarket();
-            quoteCode = market.getQuoteCurrencyCode();
+            market = trade.getMarket();
             nonBtcCurrencyCode = market.getRelevantCurrencyCode();
         }
 

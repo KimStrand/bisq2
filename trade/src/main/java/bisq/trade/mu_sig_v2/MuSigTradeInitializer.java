@@ -33,6 +33,8 @@ import bisq.trade.ServiceProvider;
 import bisq.trade.TradeRole;
 import bisq.trade.exceptions.TradeProtocolException;
 import bisq.trade.exceptions.TradeProtocolFailure;
+import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
+import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestValidator;
@@ -53,13 +55,19 @@ final class MuSigTradeInitializer {
     private final ServiceProvider serviceProvider;
     private final InputPolicy inputPolicy;
     private final MuSigTradeMessageSender messageSender;
+    private final MuSigTraderMediationService muSigTraderMediationService;
+    private final MuSigTraderArbitrationService muSigTraderArbitrationService;
 
     MuSigTradeInitializer(ServiceProvider serviceProvider,
                           InputPolicy inputPolicy,
-                          MuSigTradeMessageSender messageSender) {
+                          MuSigTradeMessageSender messageSender,
+                          MuSigTraderMediationService muSigTraderMediationService,
+                          MuSigTraderArbitrationService muSigTraderArbitrationService) {
         this.serviceProvider = serviceProvider;
         this.inputPolicy = inputPolicy;
         this.messageSender = messageSender;
+        this.muSigTraderMediationService = muSigTraderMediationService;
+        this.muSigTraderArbitrationService = muSigTraderArbitrationService;
     }
 
     // The router checked the input policy when the input arrived. Both initializers check it again, because
@@ -103,12 +111,11 @@ final class MuSigTradeInitializer {
         }
         try {
             MuSigTakeOfferRequestValidator.validateTakerProfileKnown(profiles, message);
-            bisq.trade.mu_sig.MuSigTradeService v1TradeService = serviceProvider.getMuSigTradeService();
             MuSigTakeOfferRequestValidator.validateEconomics(
                     serviceProvider.getBondedRolesService().getMarketPriceService(),
                     serviceProvider.getSettingsService(),
-                    v1TradeService.getMuSigTraderMediationService(),
-                    v1TradeService.getMuSigTraderArbitrationService(),
+                    muSigTraderMediationService,
+                    muSigTraderArbitrationService,
                     message);
         } catch (RuntimeException exception) {
             throw new InitializationRejectedException(reportRejection(message, exception));

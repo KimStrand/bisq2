@@ -82,6 +82,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.awaitSavedRecord;
+import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.executionState;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.runNextRetry;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.savedRecord;
 import static bisq.trade.mu_sig_v2.MuSigTradeServiceTestSupport.submitMessage;
@@ -215,7 +216,7 @@ class MuSigTradeStartPairTest extends MuSigTradeServicePairFixture {
 
             release.countDown();
             await(duplicate);
-            assertInstanceOf(TradeInitializedAndNonceSharesCreated.class, readModel.getExecutionState());
+            assertInstanceOf(TradeInitializedAndNonceSharesCreated.class, executionState(maker.service, tradeId));
             assertEquals(List.of(readModel), List.copyOf(models));
             assertEquals(1, messages.stream().filter(SetupTradeMessage_B.class::isInstance).count());
             verify(maker.backend, times(1)).initTrade(any());
@@ -245,6 +246,10 @@ class MuSigTradeStartPairTest extends MuSigTradeServicePairFixture {
         var makerTrade = buyerAsMaker ? buyerTrade : sellerTrade;
         assertArrayEquals(new byte[]{(byte) (buyerAsMaker ? 2 : 1)},
                 makerTrade.getExecution().data().getPeerDepositTx().orElseThrow().getBytes());
+        // Both traders keep the deposit transaction ID of the message which carries the deposit transaction.
+        assertTrue(buyerTrade.getExecution().data().getDepositTxId().isPresent());
+        assertEquals(buyerTrade.getExecution().data().getDepositTxId(),
+                sellerTrade.getExecution().data().getDepositTxId());
         assertTrue(contractService.verifyContractSignature(contract,
                 buyerTrade.getExecution().data().getPeerContractSignature().orElseThrow()));
         assertTrue(contractService.verifyContractSignature(contract,
@@ -660,7 +665,7 @@ class MuSigTradeStartPairTest extends MuSigTradeServicePairFixture {
             }
             await(pending);
             assertInstanceOf(TradeInitializedAndNonceSharesCreated.class,
-                    buyer.service.getTradeReadModel(nextRequest.getTradeId()).getExecutionState());
+                    executionState(buyer.service, nextRequest.getTradeId()));
         }
     }
 
