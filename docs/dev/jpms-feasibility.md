@@ -57,8 +57,8 @@ modular desktop runtime and `jlink` image as a later phase that first requires d
      `Proto`.
    - `chat/src/main/java/bisq/chat/ChatChannelDomain.java` and
      `chat/src/main/java/bisq/chat/common/SubDomain.java` inspect enum fields for `@Deprecated`.
-   - `trade/src/main/java/bisq/trade/bisq_easy/protocol/BisqEasyProtocol.java` and
-     `trade/src/main/java/bisq/trade/mu_sig/protocol/MuSigProtocol.java` instantiate event handlers reflectively.
+   - `trade/src/main/java/bisq/trade/bisq_easy/protocol/BisqEasyProtocol.java` instantiates event handlers
+     reflectively.
    - `apps/desktop/desktop/src/main/java/bisq/desktop/components/table/BisqTableColumn.java` creates button classes
      reflectively.
    - `common/src/main/java/bisq/common/platform/OS.java` uses `Class.forName("android.os.Build")` for Android

@@ -37,8 +37,8 @@ import bisq.desktop.main.content.mu_sig.trade.pending.trade_state.MuSigTradeStat
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.settings.SettingsService;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeService;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationService;
 import javafx.stage.Stage;
@@ -65,7 +65,7 @@ public final class MuSigPendingTradesController extends ChatController<MuSigPend
         super(serviceProvider, ChatChannelDomain.MU_SIG_OPEN_TRADES, NavigationTarget.MU_SIG_OPEN_TRADES);
 
         channelService = chatService.getMuSigOpenTradeChannelService();
-        tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
+        tradeService = serviceProvider.getTradeService().getMuSigTradeService();
         settingsService = serviceProvider.getSettingsService();
         reputationService = serviceProvider.getUserService().getReputationService();
         chatNotificationService = serviceProvider.getChatService().getChatNotificationService();

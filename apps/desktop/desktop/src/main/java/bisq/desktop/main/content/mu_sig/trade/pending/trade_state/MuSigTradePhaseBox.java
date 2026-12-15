@@ -34,9 +34,9 @@ import bisq.desktop.components.controls.BisqMenuItem;
 import bisq.desktop.navigation.NavigationTarget;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.TimeFormatter;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
-import bisq.trade.mu_sig_v2.MuSigTradeService;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel.Mediation;
+import bisq.trade.mu_sig.MuSigTradeService;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.DoubleProperty;
 import javafx.beans.property.IntegerProperty;
@@ -99,7 +99,7 @@ class MuSigTradePhaseBox {
         private Pin muSigTradeStatePin, mediationPin, secondTickPin;
 
         private Controller(ServiceProvider serviceProvider) {
-            tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
+            tradeService = serviceProvider.getTradeService().getMuSigTradeService();
 
             model = new Model();
             view = new View(model, this);

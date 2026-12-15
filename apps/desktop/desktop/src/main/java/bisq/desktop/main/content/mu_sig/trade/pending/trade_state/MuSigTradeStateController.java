@@ -51,11 +51,11 @@ import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.mu_sig.MuSigMediationRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
 import bisq.trade.MuSigDisputeState;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Progress;
-import bisq.trade.mu_sig_v2.MuSigTradeService;
-import bisq.trade.mu_sig_v2.protocol.MuSigV2FailureDetails;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel.Mediation;
+import bisq.trade.mu_sig.MuSigTradeReadModel.Progress;
+import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.protocol.MuSigFailureDetails;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.fxmisc.easybind.EasyBind;
@@ -87,7 +87,7 @@ public class MuSigTradeStateController implements Controller {
     public MuSigTradeStateController(ServiceProvider serviceProvider) {
         this.serviceProvider = serviceProvider;
         networkService = serviceProvider.getNetworkService();
-        tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
+        tradeService = serviceProvider.getTradeService().getMuSigTradeService();
         ChatService chatService = serviceProvider.getChatService();
         dontShowAgainService = serviceProvider.getDontShowAgainService();
         resendMessageService = serviceProvider.getNetworkService().getResendMessageService();
@@ -154,7 +154,7 @@ public class MuSigTradeStateController implements Controller {
                             String key = "errorMessage_" + trade.getId();
                             if (dontShowAgainService.showAgain(key)) {
                                 UIThread.run(() -> {
-                                    MuSigV2FailureDetails failure = myFailure.get();
+                                    MuSigFailureDetails failure = myFailure.get();
                                     if (failure.tradeProtocolFailure().isUnexpected()) {
                                         String errorStackTrace = StringUtils.truncate(failure.errorStackTrace(), 2000);
                                         new Popup().error(Res.get("muSig.trade.pending.failed.errorPopup.message",
@@ -180,7 +180,7 @@ public class MuSigTradeStateController implements Controller {
                             String key = "peersErrorMessage_" + trade.getId();
                             if (dontShowAgainService.showAgain(key)) {
                                 UIThread.run(() -> {
-                                    MuSigV2FailureDetails failure = peerFailure.get();
+                                    MuSigFailureDetails failure = peerFailure.get();
                                     if (failure.tradeProtocolFailure().isUnexpected()) {
                                         String errorStackTrace = StringUtils.truncate(failure.errorStackTrace(), 2000);
                                         new Popup().error(Res.get("muSig.trade.pending.failedAtPeer.errorPopup.message",
@@ -508,14 +508,14 @@ public class MuSigTradeStateController implements Controller {
                 model.getError().set(true);
                 model.getShowReportToMediatorButton().set(false);
                 model.getErrorMessage().set(Res.get("muSig.trade.pending.failed.errorMessage",
-                        trade.getMyFailure().map(MuSigV2FailureDetails::errorMessage).orElse(Res.get("data.na"))));
+                        trade.getMyFailure().map(MuSigFailureDetails::errorMessage).orElse(Res.get("data.na"))));
             }
             case FAILED_AT_PEER -> {
                 model.getPhaseAndInfoVisible().set(false);
                 model.getShowReportToMediatorButton().set(false);
                 model.getError().set(true);
                 model.getErrorMessage().set(Res.get("muSig.trade.pending.failedAtPeer.errorMessage",
-                        trade.getPeerFailure().map(MuSigV2FailureDetails::errorMessage).orElse(Res.get("data.na"))));
+                        trade.getPeerFailure().map(MuSigFailureDetails::errorMessage).orElse(Res.get("data.na"))));
             }
         }
     }

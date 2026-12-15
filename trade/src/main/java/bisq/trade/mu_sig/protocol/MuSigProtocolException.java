@@ -17,8 +17,27 @@
 
 package bisq.trade.mu_sig.protocol;
 
-public class MuSigProtocolException extends RuntimeException {
-    public MuSigProtocolException(Exception exception) {
-        super(exception);
+import bisq.trade.exceptions.TradeProtocolException;
+import bisq.trade.exceptions.TradeProtocolFailure;
+import lombok.Getter;
+
+/** Reports the category to the caller while retaining V1's concrete failure reason and cause. */
+@Getter
+public final class MuSigProtocolException extends TradeProtocolException {
+    private final MuSigFailureCategory category;
+
+    public MuSigProtocolException(MuSigFailureCategory category, String message, Throwable cause) {
+        super(message, reason(cause), cause);
+        this.category = category;
+    }
+
+    static MuSigProtocolException processingFailure(RuntimeException failure) {
+        return failure instanceof MuSigProtocolException classified ? classified :
+                new MuSigProtocolException(MuSigFailureCategory.PROTOCOL_FAILED, failure.getMessage(), failure);
+    }
+
+    private static TradeProtocolFailure reason(Throwable cause) {
+        return cause instanceof TradeProtocolException failure ?
+                failure.getTradeProtocolFailure() : TradeProtocolFailure.UNKNOWN;
     }
 }

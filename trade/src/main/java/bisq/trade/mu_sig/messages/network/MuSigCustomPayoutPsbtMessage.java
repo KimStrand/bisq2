@@ -22,7 +22,6 @@ import bisq.common.validation.BitcoinTransactionValidation;
 import bisq.common.validation.NetworkDataValidation;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.services.data.storage.MetaData;
-import bisq.trade.mu_sig.MuSigCustomPayoutValidation;
 import com.google.protobuf.ByteString;
 import lombok.Getter;
 import lombok.ToString;

@@ -21,7 +21,7 @@ import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
 import bisq.contract.mu_sig.MuSigContract;
 import bisq.desktop.common.view.NavigationModel;
 import bisq.desktop.navigation.NavigationTarget;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;

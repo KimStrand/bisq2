@@ -17,35 +17,15 @@
 
 package bisq.trade.mu_sig.mediation;
 
-import bisq.account.accounts.AccountPayload;
 import bisq.bonded_roles.BondedRoleType;
 import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.bonded_role.AuthorizedBondedRole;
 import bisq.bonded_roles.bonded_role.AuthorizedBondedRolesService;
-import bisq.chat.ChatService;
-import bisq.chat.mu_sig.open_trades.MuSigDisputeAgentType;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeMessage;
-import bisq.contract.ContractService;
-import bisq.contract.mu_sig.MuSigContract;
-import bisq.i18n.Res;
-import bisq.identity.Identity;
-import bisq.network.NetworkService;
-import bisq.network.identity.NetworkId;
-import bisq.support.dispute.ChatMessagePruning;
-import bisq.support.dispute.mu_sig.MuSigDisputeCaseDataMessage;
-import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsResponse;
-import bisq.support.mediation.mu_sig.MuSigMediationRequest;
-import bisq.trade.MuSigDisputeState;
-import bisq.trade.mu_sig.MuSigTradeParty;
 import bisq.user.UserService;
 import bisq.user.profile.UserProfile;
 import bisq.user.profile.UserProfileService;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -53,23 +33,16 @@ import java.util.stream.Collectors;
 import static bisq.support.dispute.DisputeAgentSelection.selectDeterministicProfileId;
 
 /**
- * Service used by traders to select mediators, request mediation and process mediation state changes.
+ * Selects the mediator of a trade. The taker selects it, and the maker selects it again to check the contract.
  */
 @Slf4j
 public class MuSigTraderMediationService {
-    private final NetworkService networkService;
     private final UserProfileService userProfileService;
-    private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final AuthorizedBondedRolesService authorizedBondedRolesService;
 
-    public MuSigTraderMediationService(NetworkService networkService,
-                                       ChatService chatService,
-                                       UserService userService,
-                                       BondedRolesService bondedRolesService) {
-        this.networkService = networkService;
+    public MuSigTraderMediationService(UserService userService, BondedRolesService bondedRolesService) {
         userProfileService = userService.getUserProfileService();
         authorizedBondedRolesService = bondedRolesService.getAuthorizedBondedRolesService();
-        muSigOpenTradeChannelService = chatService.getMuSigOpenTradeChannelService();
     }
 
     /* --------------------------------------------------------------------- */
@@ -95,96 +68,5 @@ public class MuSigTraderMediationService {
                                                 String offerId) {
         return selectDeterministicProfileId(mediators, makersProfileId, takersProfileId, offerId)
                 .flatMap(userProfileService::findUserProfile);
-    }
-
-    public void requestMediation(String tradeId,
-                                 Identity myIdentity,
-                                 MuSigTradeParty peer,
-                                 UserProfile mediator,
-                                 MuSigContract contract,
-                                 MuSigOpenTradeChannel channel) {
-        String encoded = Res.encode("muSig.mediation.requester.tradeLogMessage", channel.getMyUserIdentity().getUserName());
-        muSigOpenTradeChannelService.sendTradeLogMessage(encoded, channel);
-        muSigOpenTradeChannelService.setDisputeAgentType(channel, MuSigDisputeAgentType.MEDIATOR);
-
-        NetworkId mediatorNetworkId = mediator.getNetworkId();
-
-        UserProfile requester = userProfileService.findUserProfile(myIdentity.getId()).orElseThrow();
-        UserProfile peerUserProfile = userProfileService.findUserProfile(peer.getNetworkId().getId()).orElseThrow();
-        // The mediator ignores a request which carries a message of another trade, channel or sender. The channel can
-        // hold such a message, from the peer or from a dispute agent, so the request carries only the messages of the
-        // two traders of this trade.
-        String channelIdOfTrade = MuSigOpenTradeChannel.createId(tradeId);
-        List<MuSigOpenTradeMessage> messagesOfTrade = channel.getChatMessages().stream()
-                .filter(message -> message.getTradeId().equals(tradeId) &&
-                        message.getChannelId().equals(channelIdOfTrade) &&
-                        (message.getSenderUserProfile().getId().equals(requester.getId()) ||
-                                message.getSenderUserProfile().getId().equals(peerUserProfile.getId())))
-                .collect(Collectors.toCollection(ArrayList::new));
-        MuSigMediationRequest muSigMediationRequest = ChatMessagePruning.createWithMaybePrunedMessages(
-                messagesOfTrade,
-                tradeId,
-                chatMessages -> new MuSigMediationRequest(tradeId,
-                        contract,
-                        requester,
-                        peerUserProfile,
-                        chatMessages,
-                        mediatorNetworkId));
-        networkService.confidentialSend(muSigMediationRequest,
-                mediatorNetworkId,
-                myIdentity.getNetworkIdWithKeyPair());
-    }
-
-    public void applyMediationStateToChannel(String tradeId,
-                                             MuSigDisputeState newTradeDispute,
-                                             MuSigDisputeState previousDisputeState,
-                                             MuSigOpenTradeChannel channel) {
-        if (newTradeDispute == MuSigDisputeState.MEDIATION_OPEN) {
-            if (previousDisputeState == MuSigDisputeState.MEDIATION_REQUESTED) {
-                muSigOpenTradeChannelService.addMediationOpenedMessage(channel, Res.encode("authorizedRole.mediator.message.toRequester"));
-            } else if (previousDisputeState == MuSigDisputeState.NO_DISPUTE) {
-                muSigOpenTradeChannelService.setDisputeAgentType(channel, MuSigDisputeAgentType.MEDIATOR);
-                muSigOpenTradeChannelService.addMediationOpenedMessage(channel, Res.encode("authorizedRole.mediator.message.toNonRequester"));
-            }
-        } else if (newTradeDispute == MuSigDisputeState.MEDIATION_CLOSED) {
-            // Closed mediation case still keeps mediator chat participation active.
-            muSigOpenTradeChannelService.setDisputeAgentType(channel, MuSigDisputeAgentType.MEDIATOR);
-        }
-    }
-
-    public void sendDisputeCaseDataMessage(String tradeId,
-                                           Identity myIdentity,
-                                           UserProfile mediator,
-                                           MuSigContract contract) {
-        byte[] contractHash = ContractService.getContractHash(contract);
-        MuSigDisputeCaseDataMessage message = ChatMessagePruning.createWithMaybePrunedMessages(
-                muSigOpenTradeChannelService.findChannelByTradeId(tradeId)
-                        .map(channel -> new ArrayList<>(channel.getChatMessages()))
-                        .orElseGet(ArrayList::new),
-                tradeId,
-                chatMessages -> new MuSigDisputeCaseDataMessage(
-                        tradeId,
-                        myIdentity.getNetworkId(),
-                        contractHash,
-                        chatMessages));
-        networkService.confidentialSend(message,
-                mediator.getNetworkId(),
-                myIdentity.getNetworkIdWithKeyPair());
-    }
-
-    public void sendDisputeCasePaymentDetailsResponse(String tradeId,
-                                                      Identity myIdentity,
-                                                      NetworkId receiverNetworkId,
-                                                      AccountPayload<?> takerAccountPayload,
-                                                      AccountPayload<?> makerAccountPayload) {
-        MuSigDisputeCasePaymentDetailsResponse paymentDetailsResponse = new MuSigDisputeCasePaymentDetailsResponse(
-                tradeId,
-                myIdentity.getNetworkId(),
-                takerAccountPayload,
-                makerAccountPayload
-        );
-        networkService.confidentialSend(paymentDetailsResponse,
-                receiverNetworkId,
-                myIdentity.getNetworkIdWithKeyPair());
     }
 }

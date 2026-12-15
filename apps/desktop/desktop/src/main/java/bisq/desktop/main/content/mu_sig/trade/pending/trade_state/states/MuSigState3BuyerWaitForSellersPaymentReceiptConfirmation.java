@@ -23,7 +23,7 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingState;
 import bisq.i18n.Res;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import lombok.Getter;

@@ -17,63 +17,42 @@
 
 package bisq.trade.mu_sig.protocol;
 
-import bisq.common.fsm.State;
-import lombok.Getter;
-import lombok.ToString;
+import bisq.common.proto.PersistableProto;
+import bisq.common.proto.UnresolvableProtobufException;
 
-@ToString
-@Getter
-public enum MuSigTradeState implements State {
-    UNSPECIFIED,
+/** The trade's overall state, stored directly in its document. */
+public sealed interface MuSigTradeState extends MuSigState, PersistableProto {
+    record Active() implements MuSigTradeState {}
 
-    INIT,
+    record Failed() implements MuSigTradeState {}
 
-    // In the first part the taker/maker role is the relevant aspect
-    // Deposit tx setup phase
-    TAKER_INITIALIZED_TRADE,
-    MAKER_INITIALIZED_TRADE_AND_CREATED_NONCE_SHARES,
-    TAKER_CREATED_NONCE_SHARES_AND_PARTIAL_SIGNATURES,
+    record Historical() implements MuSigTradeState {}
 
-    // Deposit tx published
-    MAKER_CREATED_PARTIAL_SIGNATURES_AND_SIGNED_DEPOSIT_TX,
-    TAKER_SIGNED_AND_PUBLISHED_DEPOSIT_TX,
-    MAKER_RECEIVED_ACCOUNT_PAYLOAD_AND_DEPOSIT_TX,
-    TAKER_RECEIVED_ACCOUNT_PAYLOAD,
-
-    // Deposit confirmation phase
-    DEPOSIT_TX_CONFIRMED,
-
-    // From here on the buyer/seller role is the relevant aspect
-    // Settlement phase
-    BUYER_INITIATED_PAYMENT,
-    SELLER_RECEIVED_INITIATED_PAYMENT_MESSAGE,
-    SELLER_CONFIRMED_PAYMENT_RECEIPT,
-
-    // Custom payout path
-    CUSTOM_PAYOUT_SIGNED,
-
-    // Cooperative path
-    BUYER_CLOSED_TRADE(true),
-    SELLER_CLOSED_TRADE(true),
-
-    // Uncooperative path
-    BUYER_FORCE_CLOSED_TRADE(true),
-    SELLER_FORCE_CLOSED_TRADE(true),
-
-    CUSTOM_PAYOUT_CLOSED_TRADE(true),
-
-    FAILED(true),
-    FAILED_AT_PEER(true);
-
-    private final boolean isFinalState;
-    private final int ordinal;
-
-    MuSigTradeState() {
-        this(false);
+    @Override
+    default bisq.trade.protobuf.MuSigTradeState.Builder getBuilder(boolean serializeForHash) {
+        bisq.trade.protobuf.MuSigTradeState.Builder builder = bisq.trade.protobuf.MuSigTradeState.newBuilder();
+        return switch (this) {
+            case Active ignored -> builder.setActive(bisq.trade.protobuf.MuSigTradeState.Active.getDefaultInstance());
+            case Failed ignored -> builder.setFailed(bisq.trade.protobuf.MuSigTradeState.Failed.getDefaultInstance());
+            case Historical ignored -> builder.setHistorical(bisq.trade.protobuf.MuSigTradeState.Historical.getDefaultInstance());
+        };
     }
 
-    MuSigTradeState(boolean isFinalState) {
-        this.isFinalState = isFinalState;
-        ordinal = ordinal();
+    @Override
+    default bisq.trade.protobuf.MuSigTradeState toProto(boolean serializeForHash) {
+        return unsafeToProto(serializeForHash);
+    }
+
+    static MuSigTradeState fromProto(bisq.trade.protobuf.MuSigTradeState proto) throws UnresolvableProtobufException {
+        try {
+            return switch (proto.getMessageCase()) {
+                case ACTIVE -> new Active();
+                case FAILED -> new Failed();
+                case HISTORICAL -> new Historical();
+                case MESSAGE_NOT_SET -> throw new IllegalArgumentException("Missing or unknown trade state");
+            };
+        } catch (RuntimeException exception) {
+            throw new UnresolvableProtobufException(exception);
+        }
     }
 }

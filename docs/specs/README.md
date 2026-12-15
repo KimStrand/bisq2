@@ -6,4 +6,3 @@ files may provide narrower implementation documentation and should link here whe
 ## Specifications
 
 * [Account timestamp attestation](account_timestamp.md)
-* [MuSig mediation](trade/mu_sig/mediation/README.md)

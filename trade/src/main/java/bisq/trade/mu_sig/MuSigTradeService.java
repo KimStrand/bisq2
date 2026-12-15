@@ -17,108 +17,95 @@
 
 package bisq.trade.mu_sig;
 
-import bisq.account.accounts.Account;
-import bisq.account.accounts.AccountPayload;
-import bisq.account.payment_method.PaymentMethod;
-import bisq.account.payment_method.PaymentMethodSpec;
-import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.release.AppType;
-import bisq.bonded_roles.security_manager.alert.AlertService;
-import bisq.bonded_roles.security_manager.alert.AuthorizedAlertDataUtils;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
-import bisq.common.application.ApplicationVersion;
 import bisq.common.application.Service;
-import bisq.common.monetary.Monetary;
 import bisq.common.observable.Pin;
-import bisq.common.observable.map.ObservableHashMap;
-import bisq.common.platform.Version;
-import bisq.common.proto.UnresolvableProtobufException;
+import bisq.common.observable.map.ReadOnlyObservableMap;
+import bisq.common.processing.Input;
+import bisq.common.processing.Processor;
+import bisq.common.processing.lane.Checkpoint;
+import bisq.common.processing.lane.Initialization;
+import bisq.common.processing.lane.LaneRouter;
+import bisq.common.processing.lane.ProcessingLaneDefinition;
+import bisq.common.processing.lane.ProcessingSummary;
+import bisq.common.processing.lane.RejectedEntityRegistry;
+import bisq.common.processing.lane.SubmissionResult;
+import bisq.common.statemachine.Event;
+import bisq.common.statemachine.StateMachineSnapshot;
 import bisq.common.threading.ExecutorFactory;
+import bisq.common.timer.Clock;
+import bisq.common.timer.SystemClock;
 import bisq.common.util.StringUtils;
-import bisq.common.timer.Scheduler;
 import bisq.contract.mu_sig.MuSigContract;
-import bisq.identity.Identity;
-import bisq.identity.IdentityService;
 import bisq.network.NetworkService;
-import bisq.network.StartupReplay;
 import bisq.network.identity.NetworkId;
 import bisq.network.p2p.message.EnvelopePayloadMessage;
 import bisq.network.p2p.services.confidential.ConfidentialMessageService;
 import bisq.offer.mu_sig.MuSigOffer;
-import bisq.offer.options.AccountOption;
-import bisq.offer.options.OfferOptionUtil;
-import bisq.offer.price.spec.PriceSpec;
 import bisq.persistence.DbSubDirectory;
 import bisq.persistence.Persistence;
-import bisq.persistence.RateLimitedPersistenceClient;
-import bisq.settings.SettingsService;
-import bisq.support.arbitration.mu_sig.MuSigArbitrationClosedMessage;
-import bisq.support.arbitration.mu_sig.MuSigArbitrationOpenedMessage;
+import bisq.persistence.PersistenceClient;
 import bisq.support.dispute.mu_sig.MuSigDisputeCasePaymentDetailsRequest;
 import bisq.support.mediation.mu_sig.MuSigMediationClosedMessage;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.ServiceProvider;
 import bisq.trade.TradeRestrictedException;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
-import bisq.trade.exceptions.TradeProtocolException;
-import bisq.trade.exceptions.TradeProtocolFailure;
-import bisq.chat.ChatService;
-import bisq.common.observable.collection.CollectionObserver;
-import bisq.common.observable.map.HashMapObserver;
-import bisq.trade.mu_sig.events.MuSigTradeEvent;
-import bisq.trade.mu_sig.events.blockchain.DepositTxConfirmedEvent;
-import bisq.trade.mu_sig.events.buyer.PaymentInitiatedEvent;
-import bisq.trade.mu_sig.events.mediation.CustomPayoutFinalizationEvent;
-import bisq.trade.mu_sig.events.mediation.MediationResultAcceptedEvent;
-import bisq.trade.mu_sig.events.mediation.MediationResultRejectedEvent;
-import bisq.trade.mu_sig.events.seller.PaymentReceiptConfirmedEvent;
-import bisq.trade.mu_sig.events.taker.MuSigTakeOfferEvent;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
-import bisq.trade.mu_sig.messages.grpc.TxConfirmationStatus;
-import bisq.trade.mu_sig.messages.network.MuSigCustomPayoutPsbtMessage;
-import bisq.trade.mu_sig.messages.network.MuSigMediationResultRejectionMessage;
-import bisq.trade.mu_sig.messages.network.MuSigReportErrorMessage;
 import bisq.trade.mu_sig.messages.network.MuSigTradeMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
-import bisq.trade.mu_sig.messages.network.handler.maker.MuSigTakeOfferRequestValidator;
-import bisq.trade.mu_sig.protocol.MuSigBuyerAsMakerProtocol;
-import bisq.trade.mu_sig.protocol.MuSigBuyerAsTakerProtocol;
-import bisq.trade.mu_sig.protocol.MuSigProtocol;
+import bisq.trade.mu_sig.protocol.MuSigFailureCategory;
+import bisq.trade.mu_sig.protocol.MuSigProtocol.Flow;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
-import bisq.trade.mu_sig.protocol.MuSigSellerAsMakerProtocol;
-import bisq.trade.mu_sig.protocol.MuSigSellerAsTakerProtocol;
-import bisq.trade.protobuf.MusigGrpc;
-import bisq.trade.protobuf.SubscribeTxConfirmationStatusRequest;
-import bisq.trade.protocol.handler.TradeMessageHandler;
-import bisq.trade.protocol.messages.PendingTradeMessages;
+import bisq.trade.mu_sig.protocol.MuSigTrade;
+import bisq.trade.mu_sig.protocol.MuSigTradeProcessor;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
+import bisq.trade.mu_sig.protocol.events.TradeArchivedEvent;
+import bisq.trade.mu_sig.protocol.events.blockchain.DepositConfirmationSkippedEvent;
+import bisq.trade.mu_sig.protocol.events.blockchain.DepositTxConfirmedEvent;
+import bisq.trade.mu_sig.protocol.events.buyer.PaymentInitiatedEvent;
+import bisq.trade.mu_sig.protocol.events.mediation.MediationRequestedEvent;
+import bisq.trade.mu_sig.protocol.events.mediation.MediationResultAcceptedEvent;
+import bisq.trade.mu_sig.protocol.events.mediation.MediationResultRejectedEvent;
+import bisq.trade.mu_sig.protocol.events.seller.PaymentReceiptConfirmedEvent;
+import bisq.trade.mu_sig.protocol.events.taker.MuSigTakeOfferEvent;
 import bisq.user.UserService;
-import bisq.user.banned.BannedUserService;
-import bisq.user.contact_list.ContactListService;
-import bisq.user.contact_list.ContactReason;
-import bisq.user.profile.UserProfile;
-import bisq.user.profile.UserProfileService;
-import io.grpc.stub.StreamObserver;
+import com.google.common.annotations.VisibleForTesting;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.stream.Collectors;
 
-import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
-import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 
+/**
+ * Application API and network listener for MuSig trades. A LaneRouter routes each trade ID to one ProcessingLane,
+ * which owns initialization, serial processing, checkpoints, pending work and timers. Different trades share
+ * a fixed worker pool; lane work waits while all workers are busy. Application adapters handle chat, network
+ * delivery and backend subscriptions.
+ * <p>
+ * Startup registers every saved lane, then the router publishes their snapshots before queueing recovery
+ * and admitting network inputs. Initialization does not wait for recovery. Shutdown removes the listener
+ * and drains lanes before stopping the executors.
+ * Early peer messages wait in memory until initialization; initialized pending inputs are checkpointed.
+ * Handlers and future continuations must never wait for work submitted to the same lane or worker pool.
+ * <p>
+ * The application setup initializes the supplied client before this service and closes it after shutdown.
+ * Commands and backend notifications return completion-only futures; callers observe trade state through the read model.
+ * An exceptional future may accompany an applied transition with pending coordination; it does not imply rollback.
+ */
 @Slf4j
-@Getter
-public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigTradeStore> implements Service, ConfidentialMessageService.Listener {
+public final class MuSigTradeService implements Service, PersistenceClient<MuSigTradeStore>,
+        ConfidentialMessageService.Listener {
+    /** The address of the MuSig backend. */
     @Getter
     public static class Config {
         private final String host;
@@ -136,928 +123,601 @@ public final class MuSigTradeService extends RateLimitedPersistenceClient<MuSigT
         }
     }
 
+    // Keeps the earlier maximum concurrency; this is not a measured optimum.
+    @VisibleForTesting
+    static final int WORKER_POOL_SIZE = 5;
+
+    // Service dependencies
     private final ServiceProvider serviceProvider;
+    private final MusigGrpcClient musigGrpcClient;
     private final NetworkService networkService;
-    private final IdentityService identityService;
-    private final SettingsService settingsService;
-    private final BannedUserService bannedUserService;
-    private final AlertService alertService;
-    private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
-    private final ContactListService contactListService;
-    private final UserProfileService userProfileService;
+    private final Clock clock;
 
-    private final MuSigTraderMediationService muSigTraderMediationService;
-    private final MuSigTraderArbitrationService muSigTraderArbitrationService;
-    private final MuSigTradeDisputeService muSigTradeDisputeService;
-    private final MuSigMediationCustomPayoutService muSigMediationCustomPayoutService;
+    // Application adapters
+    private final MuSigTradeChatService tradeChatService;
+    private final MuSigDepositTxObserver depositTxObserver;
 
+    // Processing lanes
+    private final ExecutorService executor;
+    private final ScheduledExecutorService timerExecutor;
+    private final LaneRouter<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> router;
+    // Retain across future activations; only routers inspect and update this memory.
+    private final RejectedEntityRegistry rejectedEntities = new RejectedEntityRegistry();
+
+    // Persistence
+    private final Object persistenceLock = new Object();
     @Getter
     private final MuSigTradeStore persistableStore = new MuSigTradeStore();
     @Getter
     private final Persistence<MuSigTradeStore> persistence;
+
+    // Read models
+    private final MuSigTradeReadModelStore readModelStore = new MuSigTradeReadModelStore();
+
     @Getter
-    private final MusigGrpcClient musigGrpcClient;
-    private final AppType appType;
+    private final MuSigTraderMediationService muSigTraderMediationService;
+    @Getter
+    private final MuSigTraderArbitrationService muSigTraderArbitrationService;
 
-    // We don't persist the protocol, only the model.
-    private final Map<String, MuSigProtocol> tradeProtocolById = new ConcurrentHashMap<>();
+    // Service lifecycle
+    private final Object lock = new Object();
+    private final CompletableFuture<Boolean> initialization = new CompletableFuture<>();
+    private final CompletableFuture<Boolean> stopped = new CompletableFuture<>();
+    private boolean initialized;
+    private boolean closed;
+    private CompletableFuture<Void> recovery = CompletableFuture.completedFuture(null);
+    private Optional<Pin> alertsPin = Optional.empty();
 
-    // Written from the alert-set observer thread, read from trade calls on other threads
-    private volatile boolean haltTrading;
-    private volatile Optional<String> minRequiredVersionForTrading = Optional.empty();
 
-    private Pin authorizedAlertDataSetPin, numDaysAfterRedactingTradeDataPin;
-    private Pin tradeByIdPin, muSigOpenTradeChannelPin;
-    private Scheduler numDaysAfterRedactingTradeDataScheduler;
-    private final PendingTradeMessages<MuSigTradeMessage> pendingTradeMessages = new PendingTradeMessages<>();
-    private final Map<String, Scheduler> closeTradeTimeoutSchedulerByTradeId = new ConcurrentHashMap<>();
-    private final Map<String, CompletableFuture<Void>> observeDepositTxConfirmationStatusFutureByTradeId = new ConcurrentHashMap<>();
-    // Coordinates early-message buffering with protocol registration: the decision "no protocol, so the
-    // message is pending" and the registration of a protocol are one step, for trade, dispute and
-    // settlement messages. Never acquire a protocol monitor or process messages while holding this lock;
-    // those operations can call blocking RPCs.
-    private final Object pendingMessagesLock = new Object();
-    // Serializes maker-side trade creation so two concurrent take requests for the same trade id
-    // cannot race a second trade or protocol into the registries.
-    private final Object tradeCreationLock = new Object();
+    /* --------------------------------------------------------------------- */
+    // Construction
+    /* --------------------------------------------------------------------- */
 
-    private ExecutorService executor;
+    public MuSigTradeService(Config config,
+                             ServiceProvider serviceProvider,
+                             AppType appType) {
+        this(serviceProvider,
+                new MusigGrpcClient(config.getHost(), config.getPort()),
+                appType,
+                new SystemClock(),
+                ExecutorFactory.newSingleThreadScheduledExecutor("MuSigTradeServiceV2-timers"),
+                new MuSigTraderMediationService(serviceProvider.getUserService(),
+                        serviceProvider.getBondedRolesService()),
+                new MuSigTraderArbitrationService(serviceProvider.getUserService(),
+                        serviceProvider.getBondedRolesService()));
+    }
 
-    public MuSigTradeService(Config config, ServiceProvider serviceProvider, AppType appType) {
+    @VisibleForTesting
+    MuSigTradeService(ServiceProvider serviceProvider,
+                      MusigGrpcClient musigGrpcClient,
+                      AppType appType,
+                      Clock clock,
+                      ScheduledExecutorService timerExecutor,
+                      MuSigTraderMediationService muSigTraderMediationService,
+                      MuSigTraderArbitrationService muSigTraderArbitrationService) {
+        this.timerExecutor = timerExecutor;
         this.serviceProvider = serviceProvider;
-        networkService = serviceProvider.getNetworkService();
-        identityService = serviceProvider.getIdentityService();
-        settingsService = serviceProvider.getSettingsService();
-        bannedUserService = serviceProvider.getUserService().getBannedUserService();
-        alertService = serviceProvider.getBondedRolesService().getAlertService();
-        ChatService chatService = serviceProvider.getChatService();
-        muSigOpenTradeChannelService = chatService.getMuSigOpenTradeChannelService();
-        contactListService = serviceProvider.getUserService().getContactListService();
-        userProfileService = serviceProvider.getUserService().getUserProfileService();
-
-        UserService userService = serviceProvider.getUserService();
-        BondedRolesService bondedRolesService = serviceProvider.getBondedRolesService();
-        musigGrpcClient = new MusigGrpcClient(config.getHost(), config.getPort());
-
-        muSigTraderMediationService = new MuSigTraderMediationService(
-                networkService,
-                chatService,
-                userService,
-                bondedRolesService);
-
-        muSigTraderArbitrationService = new MuSigTraderArbitrationService(
-                networkService,
-                chatService,
-                userService,
-                bondedRolesService);
-        muSigTradeDisputeService = new MuSigTradeDisputeService(
-                bannedUserService,
-                muSigOpenTradeChannelService,
-                muSigTraderMediationService,
-                muSigTraderArbitrationService,
-                this::findOpenTrade,
-                this::persist);
-        muSigMediationCustomPayoutService = new MuSigMediationCustomPayoutService();
+        this.musigGrpcClient = musigGrpcClient;
+        this.clock = clock;
+        this.muSigTraderMediationService = muSigTraderMediationService;
+        this.muSigTraderArbitrationService = muSigTraderArbitrationService;
+        executor = createWorkerPool();
 
         persistence = serviceProvider.getPersistenceService().getOrCreatePersistence(
-                this, DbSubDirectory.PRIVATE, persistableStore);
+                this,
+                DbSubDirectory.PRIVATE,
+                "MuSigTradeStore",
+                persistableStore);
 
-        this.appType = appType;
+        networkService = serviceProvider.getNetworkService();
+        UserService userService = serviceProvider.getUserService();
+        MuSigTradeMessageSender messageSender =
+                new MuSigTradeMessageSender(networkService, userService.getBannedUserService());
+        tradeChatService = new MuSigTradeChatService(
+                serviceProvider.getChatService().getMuSigOpenTradeChannelService(),
+                userService.getUserIdentityService(),
+                userService.getUserProfileService());
+
+        depositTxObserver = new MuSigDepositTxObserver(musigGrpcClient::getAsyncStub);
+        MuSigTradeEffectHandler effectHandler = new MuSigTradeEffectHandler(
+                messageSender,
+                tradeChatService,
+                depositTxObserver,
+                tradeId -> onDepositTxConfirmed(tradeId)
+                        .whenComplete((ignored, failure) -> {
+                            if (failure != null) {
+                                logSubmissionFailure("Backend callback", tradeId, failure);
+                            }
+                        }),
+                this::onDepositTxObservationFailed);
+
+        MuSigInputPolicy inputPolicy = new MuSigInputPolicy(serviceProvider, appType);
+        MuSigTradeInitializer tradeInitializer = new MuSigTradeInitializer(
+                serviceProvider,
+                inputPolicy,
+                messageSender,
+                muSigTraderMediationService,
+                muSigTraderArbitrationService);
+
+        ProcessingLaneDefinition<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> laneDefinition =
+                createLaneDefinition(tradeInitializer);
+        MuSigTakenOfferRemoval takenOfferRemoval =
+                new MuSigTakenOfferRemoval(serviceProvider.getOfferService().getMuSigOfferService(),
+                        serviceProvider.getSettingsService());
+        MuSigPeerContactAddition peerContactAddition =
+                new MuSigPeerContactAddition(serviceProvider.getSettingsService(), userService);
+        MuSigArchivedTradeChatLeave archivedTradeChatLeave =
+                new MuSigArchivedTradeChatLeave(serviceProvider.getChatService().getMuSigOpenTradeChannelService(),
+                        serviceProvider.getChatService().getLeavePrivateChatManager());
+        MuSigTradeUpdateListener updateListener = new MuSigTradeUpdateListener(readModelStore,
+                takenOfferRemoval,
+                peerContactAddition,
+                archivedTradeChatLeave);
+
+        router = new LaneRouter<>(
+                inputPolicy,
+                laneDefinition,
+                executor,
+                timerExecutor,
+                clock,
+                this::saveCheckpoint,
+                effectHandler,
+                updateListener,
+                rejectedEntities);
+    }
+
+    /**
+     * While all workers are busy, a lane's worker request waits in the executor queue. A rejected request would
+     * close its lane permanently. The queue has no capacity limit, but it holds at most one request per lane.
+     */
+    @VisibleForTesting
+    static ExecutorService createWorkerPool() {
+        return ExecutorFactory.newFixedThreadPool("MuSigTradeServiceV2", WORKER_POOL_SIZE);
     }
 
 
     /* --------------------------------------------------------------------- */
-    // Service
-    /* --------------------------------------------------------------------- */
-
-    public CompletableFuture<Boolean> initialize() {
-        log.info("initialize");
-
-        executor = ExecutorFactory.boundedCachedPool("MuSigTradeService");
-
-        return musigGrpcClient.initialize()
-                .thenApply(result -> {
-                    persistableStore.getTrades().forEach(this::createAndAddTradeProtocol);
-
-                    // The trade restrictions of the stored alerts must be known before the replay of the messages
-                    // which the node processed earlier in this run, for example from the mailbox (see
-                    // docs/specifications/network/startup-replay.md).
-                    authorizedAlertDataSetPin = alertService.getAuthorizedAlertDataSet().addObserver(this::updateTradeRestrictions);
-
-                    handleQueuedEventsOfStoredTrades();
-
-                    StartupReplay.forEach(networkService.getConfidentialMessageServices().stream()
-                                    .flatMap(service -> service.getProcessedEnvelopePayloadMessages().stream()),
-                            this::onMessage);
-
-                    tradeByIdPin = getTradeById().addObserver(new HashMapObserver<>() {
-                        @Override
-                        public void put(String key, MuSigTrade value) {
-                            processPendingDisputeAndSettlementMessages(key);
-                        }
-                    });
-                    muSigOpenTradeChannelPin = muSigOpenTradeChannelService.getChannels().addObserver(new CollectionObserver<>() {
-                        @Override
-                        public void onAdded(MuSigOpenTradeChannel element) {
-                            processPendingDisputeAndSettlementMessages(element.getTradeId());
-                        }
-
-                        @Override
-                        public void onRemoved(Object element) {
-                        }
-
-                        @Override
-                        public void onCleared() {
-                        }
-                    });
-
-                    networkService.addConfidentialMessageListener(this);
-
-                    // At startup we observe all unconfirmed deposit txs
-                    getTrades().stream()
-                            .filter(MuSigTrade::isDepositTxCreatedButNotConfirmed)
-                            .forEach(this::observeDepositTxConfirmationStatus);
-
-                    numDaysAfterRedactingTradeDataScheduler = Scheduler.run(this::maybeRedactDataOfCompletedTrades)
-                            .host(this)
-                            .periodically(1, TimeUnit.HOURS);
-                    numDaysAfterRedactingTradeDataPin = settingsService.getNumDaysAfterRedactingTradeData().addObserver(numDays -> maybeRedactDataOfCompletedTrades());
-                    return true;
-                });
-    }
-
-    public CompletableFuture<Boolean> shutdown() {
-        log.info("shutdown");
-        if (authorizedAlertDataSetPin != null) {
-            authorizedAlertDataSetPin.unbind();
-            authorizedAlertDataSetPin = null;
-        }
-        if (numDaysAfterRedactingTradeDataPin != null) {
-            numDaysAfterRedactingTradeDataPin.unbind();
-            numDaysAfterRedactingTradeDataPin = null;
-        }
-        if (tradeByIdPin != null) {
-            tradeByIdPin.unbind();
-            tradeByIdPin = null;
-        }
-        if (muSigOpenTradeChannelPin != null) {
-            muSigOpenTradeChannelPin.unbind();
-            muSigOpenTradeChannelPin = null;
-        }
-        if (numDaysAfterRedactingTradeDataScheduler != null) {
-            numDaysAfterRedactingTradeDataScheduler.stop();
-            numDaysAfterRedactingTradeDataScheduler = null;
-        }
-
-        observeDepositTxConfirmationStatusFutureByTradeId.values().forEach(future -> future.cancel(true));
-        observeDepositTxConfirmationStatusFutureByTradeId.clear();
-
-        networkService.removeConfidentialMessageListener(this);
-
-        closeTradeTimeoutSchedulerByTradeId.values().forEach(Scheduler::stop);
-        closeTradeTimeoutSchedulerByTradeId.clear();
-
-        tradeProtocolById.clear();
-        pendingTradeMessages.clear();
-        muSigMediationCustomPayoutService.clear();
-
-        ExecutorFactory.shutdownAndAwaitTermination(executor, 100);
-        executor = null;
-
-        return musigGrpcClient.shutdown();
-    }
-
-
-    /* --------------------------------------------------------------------- */
-    // ConfidentialMessageService.Listener
+    // Service lifecycle
     /* --------------------------------------------------------------------- */
 
     @Override
-    public void onMessage(EnvelopePayloadMessage envelopePayloadMessage) {
-        if (envelopePayloadMessage instanceof MuSigTradeMessage muSigTradeMessage) {
+    public CompletableFuture<Boolean> initialize() {
+        synchronized (lock) {
+            if (closed) {
+                return CompletableFuture.failedFuture(new RejectedExecutionException("Trade service is closed"));
+            }
+            if (initialized) {
+                return initialization.copy();
+            }
+            log.info("initialize");
+            Map<String, Checkpoint<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event>> checkpoints =
+                    persistableStore.getTrades().stream()
+                            .collect(Collectors.toMap(record -> record.trade().getId(),
+                                    MuSigTradeRecord::toCheckpoint));
+            router.restore(checkpoints);
+            initialized = true;
+            recovery = new CompletableFuture<>();
             try {
-                verifyTradingNotOnHalt();
-                verifyMinVersionForTrading();
-            } catch (TradeRestrictedException e) {
-                log.warn("Ignoring inbound trade message as trading is currently not allowed: {}", e.getMessage());
-                return;
+                // The handlers and the deposit observer call the backend, so its client starts before the lanes
+                // recover. The start only builds the channel and completes at once. Under the lock, a concurrent
+                // shutdown cannot close the client before it is open.
+                checkState(musigGrpcClient.initialize().join(), "The MuSig backend client did not start");
+            } catch (RuntimeException failure) {
+                recovery.completeExceptionally(failure);
+                initialization.completeExceptionally(failure);
+                return initialization.copy();
             }
-
-            if (bannedUserService.isUserProfileBanned(muSigTradeMessage.getSender())) {
-                log.warn("Message ignored as sender is banned");
-                return;
-            }
-
-            if (muSigTradeMessage instanceof SetupTradeMessage_A) {
-                handleMuSigTakeOfferMessage((SetupTradeMessage_A) muSigTradeMessage);
-            } else {
-                handleMuSigTradeMessage(muSigTradeMessage);
-            }
-        } else if (envelopePayloadMessage instanceof MuSigMediationOpenedMessage message) {
-            handleDisputeMessage(message.getTradeId(), message);
-        } else if (envelopePayloadMessage instanceof MuSigMediationClosedMessage message) {
-            handleDisputeMessage(message.getTradeId(), message);
-        } else if (envelopePayloadMessage instanceof MuSigDisputeCasePaymentDetailsRequest message) {
-            handleDisputeMessage(message.getTradeId(), message);
-        } else if (envelopePayloadMessage instanceof MuSigArbitrationOpenedMessage message) {
-            handleDisputeMessage(message.getTradeId(), message);
-        } else if (envelopePayloadMessage instanceof MuSigArbitrationClosedMessage message) {
-            handleDisputeMessage(message.getTradeId(), message);
-        }
-    }
-
-
-    /* --------------------------------------------------------------------- */
-    // Message event
-    /* --------------------------------------------------------------------- */
-
-    private void handleMuSigTakeOfferMessage(SetupTradeMessage_A message) {
-        if (userProfileService.isChatUserIgnored(message.getSender().getId())) {
-            // Checked before anything is created or persisted: a request from an ignored taker
-            // must not leave a trade, a protocol entry or a contact-list entry behind. The
-            // handler keeps its own check as defense in depth.
-            log.warn("Dropping a take offer request from an ignored taker. tradeId={}",
-                    StringUtils.sanitizeForLog(message.getTradeId()));
-            return;
         }
         try {
-            MuSigOffer claimedOffer;
-            try {
-                // The request is validated before any trade is created or persisted; a rejected
-                // request must not leave a failed trade, a protocol entry or a contact-list entry.
-                MuSigTakeOfferRequestValidator.validateIdentity(serviceProvider.getContractService(), message);
-                MuSigTakeOfferRequestValidator.validateTakerProfileKnown(userProfileService, message);
-                MuSigTakeOfferRequestValidator.validateEconomics(
-                        serviceProvider.getBondedRolesService().getMarketPriceService(),
-                        settingsService,
-                        muSigTraderMediationService,
-                        muSigTraderArbitrationService,
-                        message);
-                claimedOffer = MuSigTakeOfferRequestValidator.validateOffer(
-                        serviceProvider.getOfferService().getMuSigOfferService().getMyMuSigOffersService(), message);
-            } catch (TradeProtocolException e) {
-                throw e;
-            } catch (RuntimeException e) {
-                log.warn("Unexpected failure while validating a MuSig take offer request. tradeId={}",
-                        StringUtils.sanitizeForLog(message.getTradeId()), e);
-                throw new TradeProtocolException(
-                        "The maker has rejected the take offer request because the offer is not available anymore.",
-                        TradeProtocolFailure.OFFER_NOT_AVAILABLE,
-                        e);
-            }
-            MuSigContract muSigContract = message.getContract();
-            makerCreatesProtocol(muSigContract,
-                    claimedOffer,
-                    message.getTradeId(),
-                    message.getSender(),
-                    message.getReceiver())
-                    .ifPresent(protocol -> handleMuSigTradeMessage(message, protocol));
-        } catch (TradeProtocolException e) {
-            log.warn("Dropping an invalid MuSig take offer request. tradeId={}",
-                    StringUtils.sanitizeForLog(message.getTradeId()));
-            reportTakeOfferRejection(networkService, identityService, message, e);
-            return;
-        }
-    }
-
-    static void reportTakeOfferRejection(NetworkService networkService,
-                                         IdentityService identityService,
-                                         SetupTradeMessage_A message,
-                                         TradeProtocolException exception) {
-        try {
-            Optional<Identity> receivingIdentity = identityService.findAnyIdentityByNetworkId(message.getReceiver());
-            if (receivingIdentity.isEmpty()) {
-                log.warn("Cannot report a MuSig take offer rejection because the receiving identity is unavailable. tradeId={}",
-                        StringUtils.sanitizeForLog(message.getTradeId()));
-                return;
-            }
-            Identity identity = receivingIdentity.orElseThrow();
-            String errorMessage = Optional.ofNullable(exception.getMessage())
-                    .orElse(exception.getTradeProtocolFailure().name());
-            MuSigReportErrorMessage error = new MuSigReportErrorMessage(
-                    StringUtils.createUid(),
-                    message.getTradeId(),
-                    MuSigProtocol.VERSION,
-                    identity.getNetworkId(),
-                    message.getSender(),
-                    StringUtils.truncate(errorMessage, MuSigReportErrorMessage.MAX_LENGTH_ERROR_MESSAGE),
-                    "",
-                    exception.getTradeProtocolFailure());
-            networkService.confidentialSend(error, message.getSender(), identity.getNetworkIdWithKeyPair())
-                    .exceptionally(throwable -> {
-                        log.warn("Sending a MuSig take offer rejection failed. tradeId={}",
-                                StringUtils.sanitizeForLog(message.getTradeId()), throwable);
-                        return null;
-                    });
-        } catch (RuntimeException e) {
-            log.warn("Creating or sending a MuSig take offer rejection failed. tradeId={}",
-                    StringUtils.sanitizeForLog(message.getTradeId()), e);
-        }
-    }
-
-    private void handleMuSigTradeMessage(MuSigTradeMessage message) {
-        String tradeId = message.getTradeId();
-        if (isMediationSettlementMessage(message)) {
-            Optional<MuSigProtocol> protocol;
-            synchronized (pendingMessagesLock) {
-                protocol = findProtocol(tradeId);
-                if (protocol.isEmpty()) {
-                    muSigMediationCustomPayoutService.addPendingMessage(message);
-                    return;
+            router.start().whenComplete((ignored, failure) -> {
+                if (failure == null) {
+                    recovery.complete(null);
+                } else {
+                    logLaneFailure("Startup recovery of the saved MuSig trades failed", failure);
+                    recovery.completeExceptionally(failure);
                 }
+            });
+            synchronized (lock) {
+                requireRunning();
+                // Replays the messages which the network processed before, each exactly once and each on its own,
+                // then delivers new ones (startup-replay.md). Holding the lock keeps a concurrent shutdown from running
+                // between the check and the subscription. The network calls onMessage outside its own lock.
+                networkService.subscribeToConfidentialMessages(this);
+                // A trade restriction pauses inputs which the lanes keep. After a change of the alerts, the lanes
+                // continue with the inputs which are allowed now. The registration also calls the observer once.
+                alertsPin = Optional.of(serviceProvider.getBondedRolesService().getAlertService()
+                        .getAuthorizedAlertDataSet()
+                        .addObserver(this::resumePausedInputs));
             }
-            handleMuSigTradeMessage(message, protocol.orElseThrow());
-            return;
+            initialization.complete(true);
+        } catch (RuntimeException failure) {
+            recovery.completeExceptionally(failure);
+            initialization.completeExceptionally(failure);
         }
-        // A message which became pending after the take offer request processed the pending messages would not reach
-        // the protocol (rule 1 of docs/specifications/trade/pending-trade-messages.md)
-        Optional<MuSigProtocol> protocol;
-        synchronized (pendingMessagesLock) {
-            protocol = findProtocol(tradeId);
-            if (protocol.isEmpty()) {
-                pendingTradeMessages.add(message);
+        return initialization.copy();
+    }
+
+    /**
+     * Completes after accepted work, including initialization, has drained and both executors have terminated.
+     */
+    @Override
+    public CompletableFuture<Boolean> shutdown() {
+        synchronized (lock) {
+            if (closed) {
+                return stopped.copy();
             }
+            closed = true;
+            networkService.removeConfidentialMessageListener(this);
+            alertsPin.ifPresent(Pin::unbind);
+            alertsPin = Optional.empty();
         }
-        protocol.ifPresentOrElse(existingProtocol -> {
-                    if (isMessageOfTradePeer(message, existingProtocol)) {
-                        handleMuSigTradeMessage(message, existingProtocol);
-                    }
-                },
-                () -> {
-                    // Trade messages carry private data of the traders, so the log names only the message type.
-                    log.info("Protocol with tradeId {} not found. We add the message of type {} to pendingMessages " +
-                                    "for processing when the protocol of the trade handles its next message.",
-                            StringUtils.sanitizeForLog(tradeId), message.getClass().getSimpleName());
-                });
-    }
-
-    // The state machine turns an exception of a message handler into a failure of the trade (Fsm.handle), and the
-    // handlers throw for a message which is not from the trade peer. So such a message must not reach the protocol:
-    // anybody who knows a trade ID could end the trade otherwise. The check runs when a message is processed, also for
-    // a message which was queued before the protocol existed. The take offer request creates the trade and keeps its
-    // own checks.
-    private static boolean isMessageOfTradePeer(MuSigTradeMessage message, MuSigProtocol protocol) {
-        boolean isMessageOfTradePeer = TradeMessageHandler.isMessageOfTradePeer(message, protocol.getTrade());
-        if (!isMessageOfTradePeer) {
-            log.warn("We drop a trade message of type {} which the trade peer did not send.",
-                    message.getClass().getSimpleName());
-        }
-        return isMessageOfTradePeer;
-    }
-
-    // A stored trade keeps its queued trade messages, and the stored state can already have a transition for one of
-    // them, for example after a later version added the transition. Such a message would otherwise wait for a change of
-    // the state which only the message itself causes. The queued messages come from the trade peer, so the trade
-    // restrictions of the stored alerts apply as for a new message
-    // (see docs/specifications/trade/queued-trade-messages.md).
-    private void handleQueuedEventsOfStoredTrades() {
-        try {
-            verifyTradingNotOnHalt();
-            verifyMinVersionForTrading();
-        } catch (TradeRestrictedException e) {
-            log.warn("We do not apply the queued events of the stored trades as trading is currently not allowed: {}",
-                    e.getMessage());
-            return;
-        }
-        StartupReplay.forEach(tradeProtocolById.values().stream()
-                        .filter(protocol -> !protocol.getTrade().getEventQueue().isEmpty()),
-                protocol -> submitTradeTask(protocol.getTrade().getId(), protocol::handleQueuedEvents));
-    }
-
-    private void handleMuSigTradeMessage(MuSigTradeMessage message, MuSigProtocol protocol) {
-        submitTradeTask(message.getTradeId(), () -> {
-            if (isMediationSettlementMessage(message)) {
-                synchronized (protocol) {
-                    processPendingDisputeAndSettlementMessages(protocol);
-                    handleMediationSettlementMessage(protocol, message);
-                }
-            } else {
-                protocol.handle(message);
-            }
-            processPendingTradeMessages(protocol);
-        });
-    }
-
-    // Runs in the task which handled a message of the trade, after that message, so the protocol does not run on the
-    // network thread. All trades share the executor of these tasks. The pending messages of the trade became pending
-    // before the protocol existed (see pendingMessagesLock), so a maker processes them right after the take offer
-    // request. A call before the registration of the protocol could miss a message which becomes pending later (rule 1
-    // of docs/specifications/trade/pending-trade-messages.md). We take them out of the pending messages in one step. So
-    // two tasks which process messages of the trade never pass the same pending message to the protocol. Mediation
-    // settlement messages wait in their own pending messages.
-    private void processPendingTradeMessages(MuSigProtocol protocol) {
-        String tradeId = protocol.getTrade().getId();
-        pendingTradeMessages.removeMessagesOfTrade(tradeId).forEach(pendingMessage -> {
-            log.info("We remove the message of type {} with tradeId {} from pendingMessages.",
-                    pendingMessage.getClass().getSimpleName(), StringUtils.sanitizeForLog(tradeId));
-            if (isMessageOfTradePeer(pendingMessage, protocol)) {
-                protocol.handle(pendingMessage);
-            }
-        });
-    }
-
-    /* --------------------------------------------------------------------- */
-    // User events
-    /* --------------------------------------------------------------------- */
-
-    public void takeOffer(MuSigTrade trade) {
-        handleMuSigTradeEvent(trade, new MuSigTakeOfferEvent());
-    }
-
-    // TODO just temp for dev
-    public void skipWaitForConfirmation(MuSigTrade trade) {
-        handleMuSigTradeEvent(trade, new DepositTxConfirmedEvent());
-    }
-
-    public void paymentInitiated(MuSigTrade trade) {
-        handleMuSigTradeEvent(trade, new PaymentInitiatedEvent());
-    }
-
-    public void paymentReceiptConfirmed(MuSigTrade trade) {
-        handleMuSigTradeEvent(trade, new PaymentReceiptConfirmedEvent());
-    }
-
-    public void closeTrade(MuSigTrade trade) {
-        //todo: just temp, we will move it to closed trades in future
-        removeTrade(trade);
-    }
-
-    public void requestMediation(MuSigTrade trade) {
-        submitTradeTask(trade.getId(), () -> findProtocol(trade.getId()).ifPresent(protocol -> {
-            synchronized (protocol) {
-                processPendingDisputeAndSettlementMessages(protocol);
-                muSigTradeDisputeService.requestMediation(protocol.getTrade());
-            }
-        }));
-    }
-
-    public void acceptMediationResult(MuSigTrade trade) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
-        submitTradeTask(trade.getId(), () -> {
-            Optional<MuSigProtocol> optionalProtocol = findProtocol(trade.getId());
-            if (optionalProtocol.isEmpty()) {
-                log.info("Protocol with tradeId {} not found. This is expected if the trade has been closed already",
-                        trade.getId());
-                return;
-            }
-            MuSigProtocol protocol = optionalProtocol.orElseThrow();
-            synchronized (protocol) {
-                processPendingDisputeAndSettlementMessages(protocol);
-                MuSigTrade protocolTrade = protocol.getTrade();
-                if (!muSigMediationCustomPayoutService.canSignCustomPayout(protocolTrade)) {
-                    log.info("Ignoring MediationResultAcceptedEvent for trade {} in state {} because " +
-                                    "custom-payout signing is not available.",
-                            protocolTrade.getId(), protocolTrade.getTradeState());
-                    return;
-                }
-                protocol.handle(new MediationResultAcceptedEvent());
-                maybeFinalizeCustomPayout(protocol);
-            }
-        });
-    }
-
-    public void rejectMediationResult(MuSigTrade trade) {
-        rejectMediationResult(trade, false);
-    }
-
-    public void rejectMediationResultAndRequestArbitration(MuSigTrade trade) {
-        rejectMediationResult(trade, true);
-    }
-
-    private void rejectMediationResult(MuSigTrade trade, boolean requestArbitration) {
-        submitTradeTask(trade.getId(), () -> {
-            Optional<MuSigProtocol> protocol = findProtocol(trade.getId());
-            if (protocol.isEmpty()) {
-                log.info("Protocol with tradeId {} not found. This is expected if the trade has been closed already",
-                        trade.getId());
-                return;
-            }
-            MuSigProtocol muSigProtocol = protocol.orElseThrow();
-            synchronized (muSigProtocol) {
-                processPendingDisputeAndSettlementMessages(muSigProtocol);
-                muSigProtocol.handle(new MediationResultRejectedEvent());
-                // Keep rejection and the arbitration request in the same task and critical section.
-                if (requestArbitration && muSigProtocol.getTrade().getMyself().isMediationResultRejected()) {
-                    muSigTradeDisputeService.requestArbitration(muSigProtocol.getTrade());
-                }
-            }
-        });
-    }
-
-    public void removeTrade(MuSigTrade trade) {
-        persistableStore.removeTrade(trade.getId());
-        tradeProtocolById.remove(trade.getId());
-        muSigMediationCustomPayoutService.clearTrade(trade.getId());
-        persist();
-    }
-
-    // Callers must never wait for a protocol lock held by a blocking RPC.
-    private void submitTradeTask(String tradeId, Runnable task) {
-        ExecutorService executorService = executor;
-        if (executorService == null) {
-            throw new IllegalStateException("MuSig trade service is not initialized");
-        }
-        try {
-            CompletableFuture.runAsync(task, executorService)
-                    .whenComplete((ignored, throwable) -> {
-                        if (throwable != null) {
-                            log.error("Error handling task for trade {}", tradeId, throwable);
-                        }
-                    });
-        } catch (RejectedExecutionException e) {
-            log.error("Executor rejected task for trade {}", tradeId, e);
-            throw e;
-        }
-    }
-
-    private void handleMuSigTradeEvent(MuSigTrade trade, MuSigTradeEvent event) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
-        String tradeId = trade.getId();
-        findProtocol(tradeId).ifPresentOrElse(protocol -> submitTradeTask(tradeId, () -> protocol.handle(event)),
-                () -> log.info("Protocol with tradeId {} not found. This is expected if the trade have been closed already", tradeId));
-    }
-
-    /* --------------------------------------------------------------------- */
-    // Setup
-    /* --------------------------------------------------------------------- */
-
-    public MuSigProtocol takerCreatesProtocol(Identity takerIdentity,
-                                              MuSigOffer muSigOffer,
-                                              Monetary baseSideAmount,
-                                              Monetary quoteSideAmount,
-                                              PaymentMethodSpec<?> paymentMethodSpec,
-                                              AccountPayload<?> takersAccountPayload,
-                                              Optional<UserProfile> mediator,
-                                              Optional<UserProfile> arbitrator,
-                                              PriceSpec priceSpec,
-                                              long marketPrice) {
-        verifyTradingNotOnHalt();
-        verifyMinVersionForTrading();
-
-        NetworkId takerNetworkId = takerIdentity.getNetworkId();
-        MuSigContract contract = new MuSigContract(
-                System.currentTimeMillis(),
-                muSigOffer,
-                takerNetworkId,
-                baseSideAmount.getValue(),
-                quoteSideAmount.getValue(),
-                paymentMethodSpec,
-                createSaltedAccountPayloadHash(takersAccountPayload, muSigOffer.getId()),
-                mediator,
-                arbitrator,
-                priceSpec,
-                marketPrice);
-        boolean isBuyer = muSigOffer.getTakersDirection().isBuy();
-        NetworkId makerNetworkId = contract.getMaker().getNetworkId();
-        MuSigTrade muSigTrade = new MuSigTrade(contract, isBuyer, true, takerIdentity, muSigOffer, takerNetworkId, makerNetworkId);
-        checkArgument(findProtocol(muSigTrade.getId()).isEmpty(),
-                "We received the MuSigTakeOfferRequest for an already existing protocol");
-
-        muSigTrade.getMyself().setAccountPayload(takersAccountPayload);
-
-        checkArgument(findOpenTrade(muSigTrade.getId()).isEmpty(), "A trade with that ID exists already");
-        persistableStore.addTrade(muSigTrade);
-        persist();
-
-        maybeAddPeerToContactList(makerNetworkId.getId(), takerNetworkId.getId());
-
-        return createAndAddTradeProtocol(muSigTrade);
-    }
-
-    public void observeDepositTxConfirmationStatus(MuSigTrade trade) {
-        // TODO Ignore the mocked confirmations and use the skip button for better control at development
-        if (true) {
-            return;
-        }
-
-        String tradeId = trade.getId();
-        if (observeDepositTxConfirmationStatusFutureByTradeId.containsKey(tradeId)) {
-            return;
-        }
-
-        try {
-            // todo we dont want to create a thread for each trade... but lets see how real impl. will look like
-            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                SubscribeTxConfirmationStatusRequest request = SubscribeTxConfirmationStatusRequest.newBuilder()
-                        .setTradeId(tradeId)
-                        .build();
-                getMusigAsyncStub().subscribeTxConfirmationStatus(request, new StreamObserver<>() {
-                    @Override
-                    public void onNext(bisq.trade.protobuf.TxConfirmationStatus proto) {
-                        try {
-                            TxConfirmationStatus status = TxConfirmationStatus.fromProto(proto);
-                            if (status.getNumConfirmations() > 0) {
-                                if (trade.isDepositTxCreatedButNotConfirmed()) {
-                                    handleMuSigTradeEvent(trade, new DepositTxConfirmedEvent());
-                                }
-                            }
-                        } catch (UnresolvableProtobufException e) {
-                            throw new MuSigProtocolException(e);
-                        }
-                    }
-
-                    @Override
-                    public void onError(Throwable throwable) {
-                    }
-
-                    @Override
-                    public void onCompleted() {
-                    }
-                });
-            }, executor);
-            observeDepositTxConfirmationStatusFutureByTradeId.put(tradeId, future);
-        } catch (RejectedExecutionException e) {
-            log.error("Executor rejected task at observeDepositTxConfirmationStatus", e);
-            observeDepositTxConfirmationStatusFutureByTradeId.put(tradeId, CompletableFuture.failedFuture(e));
-        }
-    }
-
-    public void startCloseTradeTimeout(MuSigTrade trade, MuSigTradeEvent event) {
-        stopCloseTradeTimeout(trade);
-        closeTradeTimeoutSchedulerByTradeId.computeIfAbsent(trade.getId(), key ->
-                Scheduler.run(() ->
-                                handleMuSigTradeEvent(trade, event))
-                        .after(24, TimeUnit.HOURS));
-    }
-
-    public void stopCloseTradeTimeout(MuSigTrade trade) {
-        String tradeId = trade.getId();
-        if (closeTradeTimeoutSchedulerByTradeId.containsKey(tradeId)) {
-            closeTradeTimeoutSchedulerByTradeId.get(tradeId).stop();
-        }
-    }
-
-    /* --------------------------------------------------------------------- */
-    // Misc
-    /* --------------------------------------------------------------------- */
-
-    public Optional<MuSigProtocol> findProtocol(String id) {
-        return Optional.ofNullable(tradeProtocolById.get(id));
-    }
-
-    // closeTrade removes a trade from the store, so only an open trade is found. Unlike the Bisq Easy trade store, the
-    // MuSig trade store keeps no IDs of closed trades, so it cannot tell whether we ever had a trade with an ID.
-    public Optional<MuSigTrade> findOpenTrade(String tradeId) {
-        return persistableStore.findOpenTrade(tradeId);
-    }
-
-    public boolean wasOfferAlreadyTaken(MuSigOffer muSigOffer, NetworkId takerNetworkId) {
-        return getTrades().stream().anyMatch(trade ->
-                trade.getOffer().getId().equals(muSigOffer.getId()) &&
-                        trade.getTaker().getNetworkId().getId().equals(takerNetworkId.getId())
-        );
-    }
-
-    public Collection<MuSigTrade> getTrades() {
-        return persistableStore.getTrades();
-    }
-
-    public ObservableHashMap<String, MuSigTrade> getTradeById() {
-        return persistableStore.getTradeById();
-    }
-
-    public MusigGrpc.MusigBlockingStub getMusigBlockingStub() {
-        return musigGrpcClient.getBlockingStub();
-    }
-
-    public MusigGrpc.MusigStub getMusigAsyncStub() {
-        return musigGrpcClient.getAsyncStub();
-    }
-
-    // The maker has added the salted account id to the AccountOptions.
-    // We will use the payment method chosen by the taker to determine which account we had assigned to that offer.
-    public Optional<Account<? extends PaymentMethod<?>, ?>> findMyAccount(MuSigTrade trade) {
-        return findMyAccount(trade, trade.getOffer());
-    }
-
-    private Optional<Account<? extends PaymentMethod<?>, ?>> findMyAccount(MuSigTrade trade,
-                                                                           MuSigOffer claimedOffer) {
-        MuSigContract contract = trade.getContract();
-        PaymentMethod<?> selectedPaymentMethod = contract.getNonBtcSidePaymentMethodSpec().getPaymentMethod();
-        Set<Account<? extends PaymentMethod<?>, ?>> matchingAccounts = serviceProvider.getAccountService().getAccounts(selectedPaymentMethod);
-        Set<AccountOption> accountOptions = OfferOptionUtil.findAccountOptions(claimedOffer.getOfferOptions());
-        return accountOptions.stream()
-                .filter(accountOption -> accountOption.getPaymentMethod().equals(selectedPaymentMethod))
-                .map(AccountOption::getSaltedAccountId)
-                .flatMap(saltedAccountId -> OfferOptionUtil.findAccountFromSaltedAccountId(
-                        matchingAccounts, saltedAccountId, claimedOffer.getId()).stream())
-                .findAny();
-    }
-
-    /* --------------------------------------------------------------------- */
-    // TradeProtocol factory
-    /* --------------------------------------------------------------------- */
-
-    private Optional<MuSigProtocol> makerCreatesProtocol(MuSigContract contract,
-                                                         MuSigOffer claimedOffer,
-                                                         String tradeId,
-                                                         NetworkId sender,
-                                                         NetworkId receiver) {
-        // The handler performs its FSM-level verification after protocol creation. tradeId is the
-        // validated message trade id.
-        synchronized (tradeCreationLock) {
-            // Serialize creation and drop a duplicate cleanly instead of racing or throwing. The
-            // check runs before the identity/account lookups so a late removal also drops cleanly.
-            // Resuming a persisted INIT trade on a resend is a follow-up.
-            if (findProtocol(tradeId).isPresent() || findOpenTrade(tradeId).isPresent()) {
-                log.warn("Dropping a duplicate MuSig take offer request for an existing trade. tradeId={}",
-                        StringUtils.sanitizeForLog(tradeId));
-                return Optional.empty();
-            }
-            boolean isBuyer = claimedOffer.getDirection().isBuy();
-            // The maker's own identity/account can be gone while the offer is still active; reject
-            // before creating partial state.
-            Optional<Identity> myIdentity = identityService.findAnyIdentityByNetworkId(claimedOffer.getMakerNetworkId());
-            if (myIdentity.isEmpty()) {
-                log.warn("Rejecting a take offer request: no local identity backs the offer's maker. tradeId={}",
-                        StringUtils.sanitizeForLog(tradeId));
-                throw new TradeProtocolException("The maker can no longer take this offer.",
-                        TradeProtocolFailure.OFFER_NOT_AVAILABLE);
-            }
-            // findAnyIdentityByNetworkId includes retired identities, but the handler needs an
-            // active user identity, so require one here.
-            if (serviceProvider.getUserService().getUserIdentityService().findUserIdentity(myIdentity.get().getId()).isEmpty()) {
-                log.warn("Rejecting a take offer request: the offer's maker is no longer an active user identity. tradeId={}",
-                        StringUtils.sanitizeForLog(tradeId));
-                throw new TradeProtocolException("The maker can no longer take this offer.",
-                        TradeProtocolFailure.OFFER_NOT_AVAILABLE);
-            }
-            MuSigTrade trade = new MuSigTrade(
-                    contract, isBuyer, false, myIdentity.get(), claimedOffer, sender, receiver);
-
-            Optional<Account<? extends PaymentMethod<?>, ?>> myAccount = findMyAccount(trade, claimedOffer);
-            if (myAccount.isEmpty()) {
-                log.warn("Rejecting a take offer request: no maker account backs the offer's payment method anymore. tradeId={}",
-                        StringUtils.sanitizeForLog(tradeId));
-                throw new TradeProtocolException("The maker can no longer take this offer.",
-                        TradeProtocolFailure.OFFER_NOT_AVAILABLE);
-            }
-            trade.getMyself().setAccountPayload(myAccount.get().getAccountPayload());
-
-            persistableStore.addTrade(trade);
-            persist();
-            // The contact-list add is done by the handler after it verifies and processes the request.
-            return Optional.of(createAndAddTradeProtocol(trade));
-        }
-    }
-
-    private MuSigProtocol createAndAddTradeProtocol(MuSigTrade trade) {
-        String id = trade.getId();
-        MuSigProtocol tradeProtocol;
-        boolean isBuyer = trade.isBuyer();
-        if (trade.isTaker()) {
-            if (isBuyer) {
-                tradeProtocol = new MuSigBuyerAsTakerProtocol(serviceProvider, trade);
-            } else {
-                tradeProtocol = new MuSigSellerAsTakerProtocol(serviceProvider, trade);
-            }
-        } else {
-            if (isBuyer) {
-                tradeProtocol = new MuSigBuyerAsMakerProtocol(serviceProvider, trade);
-            } else {
-                tradeProtocol = new MuSigSellerAsMakerProtocol(serviceProvider, trade);
-            }
-        }
-        trade.setProtocolVersion(tradeProtocol.getVersion());
-        synchronized (pendingMessagesLock) {
-            tradeProtocolById.put(id, tradeProtocol);
-        }
-        processPendingDisputeAndSettlementMessages(id);
-        return tradeProtocol;
-    }
-
-    private void updateTradeRestrictions() {
-        haltTrading = AuthorizedAlertDataUtils.isTradingHalted(
-                alertService.getAuthorizedAlertDataSet().stream(), appType);
-        minRequiredVersionForTrading = AuthorizedAlertDataUtils.findMinRequiredVersionForTrading(
-                alertService.getAuthorizedAlertDataSet().stream(), appType);
-    }
-
-    private void handleDisputeMessage(String tradeId, EnvelopePayloadMessage message) {
-        Optional<MuSigProtocol> optionalProtocol;
-        synchronized (pendingMessagesLock) {
-            optionalProtocol = findProtocol(tradeId);
-            if (optionalProtocol.isEmpty()) {
-                muSigTradeDisputeService.addPendingDisputeMessage(tradeId, message);
-                return;
-            }
-        }
-        MuSigProtocol protocol = optionalProtocol.orElseThrow();
-        submitTradeTask(tradeId, () -> {
-            synchronized (protocol) {
-                processPendingDisputeAndSettlementMessages(protocol);
-                muSigTradeDisputeService.onDisputeMessage(message);
-                processPendingMediationSettlementMessages(protocol);
-            }
-        });
-    }
-
-    private void processPendingDisputeAndSettlementMessages(String tradeId) {
-        findProtocol(tradeId).ifPresent(protocol -> submitTradeTask(tradeId, () -> {
-            synchronized (protocol) {
-                processPendingDisputeAndSettlementMessages(protocol);
-            }
-        }));
-    }
-
-    // Must be called while holding the protocol monitor. A live input can arrive before the
-    // registration callback runs, so process earlier buffered messages before that input too.
-    private void processPendingDisputeAndSettlementMessages(MuSigProtocol protocol) {
-        muSigTradeDisputeService.maybeProcessPendingDisputeMessages(protocol.getTrade().getId());
-        processPendingMediationSettlementMessages(protocol);
-    }
-
-    // Must be called while holding the protocol monitor, including the entire replay batch.
-    private void processPendingMediationSettlementMessages(MuSigProtocol protocol) {
-        muSigMediationCustomPayoutService.getPendingMessagesInReplayOrder(protocol.getTrade().getId())
-                .forEach(message -> handleMediationSettlementMessage(protocol, message));
-    }
-
-    private void handleMediationSettlementMessage(MuSigProtocol protocol,
-                                                   MuSigTradeMessage message) {
-        synchronized (protocol) {
-            if (!isMessageOfTradePeer(message, protocol)) {
-                muSigMediationCustomPayoutService.removePendingMessage(message);
-                return;
-            }
-
-            if (!muSigMediationCustomPayoutService.hasRequiredMessageContext(protocol.getTrade())) {
-                muSigMediationCustomPayoutService.addPendingMessage(message);
-                return;
-            }
-
-            muSigMediationCustomPayoutService.removePendingMessage(message);
-            protocol.handle(message);
-            maybeFinalizeCustomPayout(protocol);
-        }
-    }
-
-    // Must be called while holding the protocol monitor so readiness and event dispatch are atomic.
-    private void maybeFinalizeCustomPayout(MuSigProtocol protocol) {
-        if (muSigMediationCustomPayoutService.canFinalizeCustomPayout(protocol.getTrade())) {
-            protocol.handle(new CustomPayoutFinalizationEvent());
-        }
-    }
-
-    private static boolean isMediationSettlementMessage(MuSigTradeMessage message) {
-        return message instanceof MuSigMediationResultRejectionMessage ||
-                message instanceof MuSigCustomPayoutPsbtMessage;
-    }
-
-    private void verifyTradingNotOnHalt() {
-        if (haltTrading) {
-            throw TradeRestrictedException.haltTrading();
-        }
-    }
-
-    private void verifyMinVersionForTrading() {
-        Optional<String> minRequiredVersion = minRequiredVersionForTrading;
-        if (minRequiredVersion.isPresent()
-                && !ApplicationVersion.getVersion().aboveOrEqual(new Version(minRequiredVersion.get()))) {
-            throw TradeRestrictedException.minVersionRequired(minRequiredVersion.get());
-        }
-    }
-
-
-    /* --------------------------------------------------------------------- */
-    // Redact sensible data
-    /* --------------------------------------------------------------------- */
-
-    private void maybeRedactDataOfCompletedTrades() {
-        int numDays = settingsService.getNumDaysAfterRedactingTradeData().get();
-        long redactDate = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(numDays);
-        // Trades which ended up with a failure or got stuck will never get the completed date set.
-        // We use a more constrained duration of 45-90 days.
-        int numDaysForNotCompletedTrades = Math.max(45, Math.min(90, numDays));
-        long redactDateForNotCompletedTrades = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(numDaysForNotCompletedTrades);
-        long numChanges = getTrades().stream()
-                .filter(trade -> {
-                    boolean doRedaction = trade.getTradeCompletedDate().map(date -> date < redactDate)
-                            .orElseGet(() -> trade.getContract().getTakeOfferDate() < redactDateForNotCompletedTrades);
-                    //todo
-                    return doRedaction;
+        log.info("shutdown");
+        router.shutdown()
+                // A lane may finish on a trade worker, which cannot wait for its own termination.
+                .whenCompleteAsync((ignored, failure) -> {
+                    depositTxObserver.close();
+                    timerExecutor.shutdownNow();
+                    executor.close();
+                    timerExecutor.close();
                 })
-                .count();
-        if (numChanges > 0) {
-            persist();
+                // The client closes only after all accepted work has finished. After a failed drain it stays open,
+                // because work which did not finish may still call the backend.
+                .thenCompose(ignored -> musigGrpcClient.shutdown())
+                .whenComplete((result, failure) -> {
+                    if (failure == null) {
+                        stopped.complete(result);
+                    } else {
+                        stopped.completeExceptionally(failure);
+                    }
+                });
+        return stopped.copy();
+    }
+
+    /**
+     * Observes startup recovery separately from initialization, without allowing callers to cancel it.
+     */
+    public CompletableFuture<Void> getRecoveryFuture() {
+        synchronized (lock) {
+            checkState(initialized, "Trade service is not initialized");
+            return recovery.copy();
         }
     }
 
 
     /* --------------------------------------------------------------------- */
-    // Misc
+    // Messages and callbacks
     /* --------------------------------------------------------------------- */
 
-    public void maybeAddPeerToContactList(String peersProfileId, String myProfileId) {
-        if (settingsService.getDoAutoAddToContactList()) {
-            Optional<UserProfile> peersProfile = userProfileService.findUserProfile(peersProfileId);
-            Optional<UserProfile> myProfile = userProfileService.findUserProfile(myProfileId);
-            if (peersProfile.isPresent() && myProfile.isPresent()) {
-                contactListService.addContactListEntry(peersProfile.get(), myProfile.get(), ContactReason.MUSIG_TRADE);
+    @Override
+    public void onMessage(EnvelopePayloadMessage message) {
+        try {
+            String tradeId;
+            String source;
+            CompletableFuture<Void> result;
+            if (message instanceof MuSigTradeMessage tradeMessage) {
+                tradeId = tradeMessage.getTradeId();
+                source = "Trade message";
+                result = submit(tradeId, tradeMessage);
+            } else if (message instanceof MuSigMediationOpenedMessage opened) {
+                tradeId = opened.getTradeId();
+                source = "Mediation message";
+                result = submit(tradeId, opened);
+            } else if (message instanceof MuSigMediationClosedMessage closed) {
+                tradeId = closed.getTradeId();
+                source = "Mediation message";
+                result = submit(tradeId, closed);
+            } else if (message instanceof MuSigDisputeCasePaymentDetailsRequest request) {
+                tradeId = request.getTradeId();
+                source = "Payment details request";
+                result = submit(tradeId, request);
+            } else {
+                return;
+            }
+            result.whenComplete((ignored, failure) -> {
+                if (failure != null) {
+                    logSubmissionFailure(source, tradeId, failure);
+                }
+            });
+        } catch (RuntimeException exception) {
+            log.warn("Could not submit incoming MuSig message", exception);
+        }
+    }
+
+    /**
+     * The deposit observer reports the first confirmation of the trade's deposit transaction.
+     */
+    @VisibleForTesting
+    public CompletableFuture<Void> onDepositTxConfirmed(String tradeId) {
+        return submit(tradeId, new DepositTxConfirmedEvent());
+    }
+
+    private void resumePausedInputs() {
+        router.resumePausedInputs().whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                logLaneFailure("Continuing the paused inputs of the MuSig trades failed", failure);
+            }
+        });
+    }
+
+    private void onDepositTxObservationFailed(String tradeId, Throwable failure) {
+        log.warn("Deposit observation failed for trade {}", StringUtils.sanitizeForLog(tradeId), failure);
+    }
+
+
+    /* --------------------------------------------------------------------- */
+    // Commands
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Submits the taker's initializer under the trade ID which follows from the command. Completion includes setup
+     * and the first local protocol step. A trade restriction which arrives during the setup pauses that step: the
+     * future still completes, and the step runs when the restriction ends.
+     */
+    public CompletableFuture<Void> initializeTrade(InitializeTrade command) {
+        return submit(command.getTradeId(), command);
+    }
+
+    /**
+     * Development-only command; backend confirmation remains an independently deferrable notification.
+     */
+    public CompletableFuture<Void> skipWaitForConfirmation(String tradeId) {
+        return submit(tradeId, new DepositConfirmationSkippedEvent());
+    }
+
+    public CompletableFuture<Void> paymentInitiated(String tradeId) {
+        return submit(tradeId, new PaymentInitiatedEvent());
+    }
+
+    public CompletableFuture<Void> paymentReceiptConfirmed(String tradeId) {
+        return submit(tradeId, new PaymentReceiptConfirmedEvent());
+    }
+
+    public CompletableFuture<Void> requestMediation(String tradeId) {
+        return submit(tradeId, new MediationRequestedEvent());
+    }
+
+    public CompletableFuture<Void> acceptMediationResult(String tradeId) {
+        return submit(tradeId, new MediationResultAcceptedEvent());
+    }
+
+    public CompletableFuture<Void> rejectMediationResult(String tradeId) {
+        return submit(tradeId, new MediationResultRejectedEvent());
+    }
+
+    /**
+     * Stops business processing while retaining the trade record and any committed outgoing messages.
+     */
+    public CompletableFuture<Void> archiveTrade(String tradeId) {
+        return submit(tradeId, new TradeArchivedEvent());
+    }
+
+
+    /* --------------------------------------------------------------------- */
+    // Read models
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Returns the same observable model for the lifetime of a registered trade.
+     */
+    public MuSigTradeReadModel getTradeReadModel(String tradeId) {
+        return readModelStore.get(tradeId);
+    }
+
+    /** The read model of the trade, if the trade exists and is not archived. */
+    public Optional<MuSigTradeReadModel> findOpenTrade(String tradeId) {
+        return readModelStore.find(tradeId).filter(readModel -> !readModel.isArchived());
+    }
+
+    /**
+     * Whether this taker has a trade for the offer which is not archived. Open and failed trades count. Taking the
+     * offer again is allowed; the take offer screen asks first.
+     */
+    public boolean wasOfferAlreadyTaken(MuSigOffer offer, NetworkId takerNetworkId) {
+        return readModelStore.getAll().values().stream()
+                .filter(readModel -> !readModel.isArchived())
+                .map(MuSigTradeReadModel::getContract)
+                .anyMatch(contract -> contract.getOffer().getId().equals(offer.getId()) &&
+                        contract.getTaker().getNetworkId().getId().equals(takerNetworkId.getId()));
+    }
+
+    /**
+     * Observers receive existing models when subscribing and new models for taker, maker and restored trades.
+     * Later state changes use each model's observables. Notifications run on the publishing thread and do not
+     * acknowledge persistence; UI consumers must dispatch to the UI thread and must not block processing.
+     */
+    public ReadOnlyObservableMap<String, MuSigTradeReadModel> getTradeReadModels() {
+        return readModelStore.getAll();
+    }
+
+
+    /* --------------------------------------------------------------------- */
+    // Lane configuration
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * The initializer validates the request and returns the initial trade without starting it.
+     * The lane saves that trade and its first input before calling repeatable chat setup.
+     * Restoration selects the processor from the saved role.
+     * Creating this definition does not initialize trades, run setup or construct processors.
+     */
+    private ProcessingLaneDefinition<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> createLaneDefinition(
+            MuSigTradeInitializer tradeInitializer) {
+        MuSigTradeInputValidator inputValidator =
+                new MuSigTradeInputValidator(
+                        serviceProvider.getUserService().getBannedUserService(),
+                        serviceProvider.getChatService().getMuSigOpenTradeChannelService());
+        return ProcessingLaneDefinition
+                .builder(Event.class,
+                        this::createProcessor,
+                        inputValidator)
+                .initializeOn(InitializeTrade.class,
+                        command -> new Initialization<>(
+                                new StateMachineSnapshot<>(tradeInitializer.initializeForTaker(command), Map.of()),
+                                new MuSigTakeOfferEvent()))
+                .initializeOn(SetupTradeMessage_A.class,
+                        message -> new Initialization<>(
+                                new StateMachineSnapshot<>(tradeInitializer.initializeForMaker(message), Map.of()),
+                                message))
+                .stashUntilInitialized(MuSigTradeMessage.class,
+                        MuSigMediationOpenedMessage.class,
+                        MuSigMediationClosedMessage.class,
+                        MuSigDisputeCasePaymentDetailsRequest.class)
+                .setupWith(snapshot -> setupTrade(snapshot.document()))
+                .build();
+    }
+
+    /** Creates the processor of a new or a restored trade. The role of the trade selects the protocol. */
+    private Processor<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> createProcessor(
+            StateMachineSnapshot<MuSigTrade<?>, Flow> snapshot) {
+        MuSigTradeProcessor<?> processor =
+                MuSigTradeProcessor.create(serviceProvider, musigGrpcClient, snapshot.document(), clock);
+        // A trade's execution state always matches its role, and the factory selects the processor by role.
+        // The lane keeps that role and replaces documents only through that processor's typed flow writers.
+        @SuppressWarnings("unchecked")
+        Processor<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> laneProcessor =
+                (Processor<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event>) (Processor<?, ?>) processor;
+        return laneProcessor;
+    }
+
+
+    /* --------------------------------------------------------------------- */
+    // Trade setup
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Required setup for new and restored trades; the lane publishes failures and successful recovery.
+     */
+    private void setupTrade(MuSigTrade<?> trade) {
+        // An archived trade has no chat (MuSigArchivedTradeChatLeave). Creating the chat again would make every start
+        // leave it again and send another leave message.
+        if (trade.getState() instanceof MuSigTradeState.Historical) {
+            return;
+        }
+        try {
+            MuSigContract contract = trade.getContract();
+            tradeChatService.ensureChannel(trade.getId(),
+                    trade.getMyIdentity().getId(),
+                    trade.getPeerParty().getNetworkId().getId(),
+                    contract.getMediator(),
+                    contract.getArbitrator());
+        } catch (RuntimeException failure) {
+            log.warn("Setup failed for trade {}", StringUtils.sanitizeForLog(trade.getId()), failure);
+            throw failure;
+        }
+    }
+
+
+    /* --------------------------------------------------------------------- */
+    // Persistence
+    /* --------------------------------------------------------------------- */
+
+    @Override
+    public Optional<MuSigTradeStore> readPersisted() {
+        synchronized (lock) {
+            checkState(!initialized && !closed, "Read persisted trades before initializing the service");
+            Optional<MuSigTradeStore> restored = persistence.read();
+            restored.ifPresent(persistableStore::applyPersisted);
+            return restored;
+        }
+    }
+
+    @Override
+    public CompletableFuture<Boolean> persist() {
+        synchronized (lock) {
+            synchronized (persistenceLock) {
+                return persistence.persistAsync(persistableStore.getClone()).thenApply(ignored -> true);
             }
         }
     }
 
+    /**
+     * Returns only after the store was written; a failed save throws. Only the lanes call this.
+     */
+    private void saveCheckpoint(Checkpoint<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> checkpoint) {
+        MuSigTradeRecord record = MuSigTradeRecord.fromCheckpoint(checkpoint);
+        synchronized (persistenceLock) {
+            MuSigTradeStore candidate = persistableStore.getClone();
+            candidate.put(record);
+            persistence.persistAsync(candidate).join();
+            // Publish only after saving succeeds so other trades cannot save a failed candidate.
+            persistableStore.put(record);
+        }
+    }
+
+
+    /* --------------------------------------------------------------------- */
+    // Submission
+    /* --------------------------------------------------------------------- */
+
+    @VisibleForTesting
+    CompletableFuture<Void> submit(String tradeId, Input input) {
+        synchronized (lock) {
+            try {
+                requireRunning();
+            } catch (RuntimeException failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
+        }
+        return router.submit(tradeId, input).thenAccept(this::checkSubmissionResult);
+    }
+
+    /**
+     * Report processing and coordination failures without exposing the lane's internal document.
+     */
+    private void checkSubmissionResult(SubmissionResult<StateMachineSnapshot<MuSigTrade<?>, Flow>> result) {
+        ProcessingSummary<StateMachineSnapshot<MuSigTrade<?>, Flow>> processing = switch (result) {
+            case SubmissionResult.Completed(var value) -> value;
+            case SubmissionResult.Pending(var ignored, var phase, var cause) -> throw cause;
+            case SubmissionResult.NotProcessed(var cause) -> throw cause;
+        };
+        switch (processing) {
+            case ProcessingSummary.Applied(var ignored) -> {
+            }
+            case ProcessingSummary.Deferred(var ignored) -> {
+            }
+            case ProcessingSummary.Ignored(var ignored) -> {
+            }
+            case ProcessingSummary.Rejected(var cause) -> throw cause;
+            case ProcessingSummary.Failed(var ignored, var cause) -> throw cause;
+        }
+    }
+
+    // No production code waits for the recovery of the saved trades or for the continuation of paused inputs, so
+    // the service reports their failure itself.
+    private void logLaneFailure(String message, Throwable failure) {
+        Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
+        if (isRejectedByShutdown(cause)) {
+            return;
+        }
+        log.warn(message, failure);
+    }
+
+    private void logSubmissionFailure(String source, String tradeId, Throwable failure) {
+        Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
+        if (isRejectedByShutdown(cause)) {
+            return;
+        }
+        if (cause instanceof TradeRestrictedException ||
+                cause instanceof MuSigProtocolException protocolException &&
+                        protocolException.getCategory() == MuSigFailureCategory.INPUT_REJECTED) {
+            log.warn("{} rejected for trade {}: {}", source,
+                    StringUtils.sanitizeForLog(tradeId), StringUtils.sanitizeForLog(cause.getMessage()));
+        } else {
+            log.warn("{} failed for trade {}", source, StringUtils.sanitizeForLog(tradeId), failure);
+        }
+    }
+
+    // A shutdown rejects the work which is still waiting. That is expected and needs no log line.
+    private boolean isRejectedByShutdown(Throwable cause) {
+        synchronized (lock) {
+            return closed && cause instanceof RejectedExecutionException;
+        }
+    }
+
+    private void requireRunning() {
+        if (closed) {
+            throw new RejectedExecutionException("Trade service is closed");
+        }
+        checkState(initialized, "Trade service is not initialized");
+    }
 }

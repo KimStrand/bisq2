@@ -37,8 +37,12 @@ message TradeParty {
   optional contract.ContractSignatureData contractSignatureData = 2;
   oneof message {
     BisqEasyTradeParty bisqEasyTradeParty = 20;
-    MuSigTradeParty muSigTradeParty = 21;
   }
+
+  // Nodes of earlier versions read this field number, so it must not get another type or meaning:
+  // 21 was "MuSigTradeParty muSigTradeParty", a case of the oneof message, of MuSig V1 up to version 2.1.15.
+  reserved 21;
+  reserved "muSigTradeParty";
 }
 
 enum TradeRole {
@@ -85,13 +89,13 @@ message Trade {
 
   oneof message {
     BisqEasyTrade bisqEasyTrade = 30;
-    MuSigTrade muSigTrade = 31;
   }
 
   // Nodes of earlier versions read these field numbers, so they must not get another type or meaning:
+  // 31 was "MuSigTrade muSigTrade", a case of the oneof message, of MuSig V1 up to version 2.1.15.
   // 32 was "SubmarineTrade submarineTrade", a case of the oneof message, up to version 2.1.7.
-  reserved 32;
-  reserved "submarineTrade";
+  reserved 31, 32;
+  reserved "muSigTrade", "submarineTrade";
 
   // The trade messages which wait in the event queue of the state machine of the trade
   repeated TradeMessage queuedTradeMessages = 33;
@@ -178,7 +182,6 @@ message BisqEasyReportErrorMessage {
   TradeProtocolFailure tradeProtocolFailure = 3;
 }
 
-
 // MuSig
 
 // Value objects for network messages (based on grpc messages)
@@ -223,30 +226,7 @@ message PeerCustomPayoutPsbt {
   bytes psbt = 2;
 }
 
-message MuSigCustomPayoutPartyData {
-  optional musigrpc.CustomPayoutPsbt myCustomPayoutPsbt = 1;
-  optional PeerCustomPayoutPsbt peersCustomPayoutPsbt = 2;
-  optional musigrpc.CustomCloseTradeResponse myCustomCloseTradeResponse = 3;
-}
-
 // Trade domain
-message MuSigTradeParty {
-  optional musigrpc.PubKeySharesResponse myPubKeySharesResponse = 1;
-  optional PubKeyShares peersPubKeyShares = 2;
-  optional musigrpc.NonceSharesMessage myNonceSharesMessage = 3;
-  optional NonceShares peersNonceShares = 4;
-  optional musigrpc.PartialSignaturesMessage myPartialSignaturesMessage = 5;
-  optional PartialSignatures peersPartialSignatures = 6;
-  optional musigrpc.DepositPsbt myDepositPsbt = 7;
-  optional common.ByteArray depositTx = 8;
-  optional musigrpc.SwapTxSignatureResponse mySwapTxSignatureResponse = 9;
-  optional SwapTxSignature peersSwapTxSignature = 10;
-  optional musigrpc.CloseTradeResponse myCloseTradeResponse = 11;
-  optional common.ByteArray peersOutputPrvKeyShare = 12;
-  optional account.AccountPayload accountPayload = 13;
-  optional MuSigCustomPayoutPartyData customPayoutData = 14;
-  bool mediationResultRejected = 15;
-}
 
 enum MuSigDisputeState {
   MUSIGDISPUTESTATE_UNSPECIFIED = 0;
@@ -257,24 +237,6 @@ enum MuSigDisputeState {
   MUSIGDISPUTESTATE_ARBITRATION_REQUESTED = 5;
   MUSIGDISPUTESTATE_ARBITRATION_OPEN = 6;
   MUSIGDISPUTESTATE_ARBITRATION_CLOSED = 7;
-}
-
-message MuSigTradeDispute {
-  MuSigDisputeState disputeState = 1;
-  optional support.MuSigMediationResult muSigMediationResult = 2;
-  optional bytes mediationResultSignature = 3;
-  optional support.MuSigArbitrationResult muSigArbitrationResult = 4;
-  optional bytes arbitrationResultSignature = 5;
-}
-
-message MuSigTrade {
-  optional string depositTxId = 1;
-  optional sint64 tradeCompletedDate = 2;
-  MuSigTradeDispute tradeDispute = 3;
-}
-
-message MuSigTradeStore {
-  map<string, Trade> tradeById = 1;
 }
 
 // MuSig network messages
@@ -355,50 +317,50 @@ message MuSigMediationResultRejectionMessage {
   bytes mediationResultHash = 1;
 }
 
-// MuSig V2 local persistence. Separate from the V1 store and wire protocol.
+// MuSig local persistence. Separate from the wire protocol.
 // Shared event identities and failure details
 
-enum MuSigV2EventType {
-  MUSIGV2EVENTTYPE_UNSPECIFIED = 0;
-  MUSIGV2EVENTTYPE_TAKE_OFFER = 1;
-  MUSIGV2EVENTTYPE_SETUP_A = 2;
-  MUSIGV2EVENTTYPE_SETUP_B = 3;
-  MUSIGV2EVENTTYPE_SETUP_C = 4;
-  MUSIGV2EVENTTYPE_SETUP_D = 5;
-  MUSIGV2EVENTTYPE_ACCOUNT_PAYLOAD_AND_DEPOSIT = 6;
-  MUSIGV2EVENTTYPE_ACCOUNT_PAYLOAD = 7;
-  MUSIGV2EVENTTYPE_PAYMENT_INITIATED = 8;
-  MUSIGV2EVENTTYPE_PAYMENT_RECEIVED = 9;
-  MUSIGV2EVENTTYPE_COOPERATIVE_CLOSURE = 10;
-  MUSIGV2EVENTTYPE_DEPOSIT_CONFIRMED = 11;
-  MUSIGV2EVENTTYPE_PAYMENT_RECEIPT_CONFIRMED = 12;
-  MUSIGV2EVENTTYPE_CLOSE_TIMEOUT = 13;
-  MUSIGV2EVENTTYPE_MEDIATION_REQUESTED = 14;
-  MUSIGV2EVENTTYPE_MEDIATION_OPENED = 15;
-  MUSIGV2EVENTTYPE_MEDIATION_CLOSED = 16;
-  MUSIGV2EVENTTYPE_MEDIATION_RESULT_ACCEPTED = 17;
-  MUSIGV2EVENTTYPE_MEDIATION_RESULT_REJECTED = 18;
-  MUSIGV2EVENTTYPE_MEDIATION_RESULT_BY_MYSELF_ACCEPTED = 19;
-  MUSIGV2EVENTTYPE_MEDIATION_RESULT_BY_PEER_ACCEPTED = 20;
-  MUSIGV2EVENTTYPE_PEER_CUSTOM_PAYOUT = 21;
-  MUSIGV2EVENTTYPE_PEER_RESULT_REJECTION = 22;
-  MUSIGV2EVENTTYPE_PAYMENT_INITIATED_EVENT = 23;
-  MUSIGV2EVENTTYPE_PROCESSING_FAILED = 24;
-  MUSIGV2EVENTTYPE_REPORT_ERROR = 25;
-  MUSIGV2EVENTTYPE_TRADE_ARCHIVED = 26;
-  MUSIGV2EVENTTYPE_EXECUTION_FAILED = 27;
-  MUSIGV2EVENTTYPE_MEDIATION_PAYMENT_DETAILS_REQUESTED = 28;
-  MUSIGV2EVENTTYPE_BUYER_CLOSE_TIMEOUT = 29;
-  MUSIGV2EVENTTYPE_DEPOSIT_CONFIRMATION_SKIPPED = 30;
+enum MuSigEventType {
+  MUSIGEVENTTYPE_UNSPECIFIED = 0;
+  MUSIGEVENTTYPE_TAKE_OFFER = 1;
+  MUSIGEVENTTYPE_SETUP_A = 2;
+  MUSIGEVENTTYPE_SETUP_B = 3;
+  MUSIGEVENTTYPE_SETUP_C = 4;
+  MUSIGEVENTTYPE_SETUP_D = 5;
+  MUSIGEVENTTYPE_ACCOUNT_PAYLOAD_AND_DEPOSIT = 6;
+  MUSIGEVENTTYPE_ACCOUNT_PAYLOAD = 7;
+  MUSIGEVENTTYPE_PAYMENT_INITIATED = 8;
+  MUSIGEVENTTYPE_PAYMENT_RECEIVED = 9;
+  MUSIGEVENTTYPE_COOPERATIVE_CLOSURE = 10;
+  MUSIGEVENTTYPE_DEPOSIT_CONFIRMED = 11;
+  MUSIGEVENTTYPE_PAYMENT_RECEIPT_CONFIRMED = 12;
+  MUSIGEVENTTYPE_CLOSE_TIMEOUT = 13;
+  MUSIGEVENTTYPE_MEDIATION_REQUESTED = 14;
+  MUSIGEVENTTYPE_MEDIATION_OPENED = 15;
+  MUSIGEVENTTYPE_MEDIATION_CLOSED = 16;
+  MUSIGEVENTTYPE_MEDIATION_RESULT_ACCEPTED = 17;
+  MUSIGEVENTTYPE_MEDIATION_RESULT_REJECTED = 18;
+  MUSIGEVENTTYPE_MEDIATION_RESULT_BY_MYSELF_ACCEPTED = 19;
+  MUSIGEVENTTYPE_MEDIATION_RESULT_BY_PEER_ACCEPTED = 20;
+  MUSIGEVENTTYPE_PEER_CUSTOM_PAYOUT = 21;
+  MUSIGEVENTTYPE_PEER_RESULT_REJECTION = 22;
+  MUSIGEVENTTYPE_PAYMENT_INITIATED_EVENT = 23;
+  MUSIGEVENTTYPE_PROCESSING_FAILED = 24;
+  MUSIGEVENTTYPE_REPORT_ERROR = 25;
+  MUSIGEVENTTYPE_TRADE_ARCHIVED = 26;
+  MUSIGEVENTTYPE_EXECUTION_FAILED = 27;
+  MUSIGEVENTTYPE_MEDIATION_PAYMENT_DETAILS_REQUESTED = 28;
+  MUSIGEVENTTYPE_BUYER_CLOSE_TIMEOUT = 29;
+  MUSIGEVENTTYPE_DEPOSIT_CONFIRMATION_SKIPPED = 30;
 }
 
-message MuSigV2FailureDetails {
+message MuSigFailureDetails {
   TradeProtocolFailure tradeProtocolFailure = 1;
   string errorMessage = 2;
   string errorStackTrace = 3;
 }
 
-// MuSig V2 execution
+// MuSig execution
 
 message MuSigTradeExecutionState {
   message Failed {
@@ -456,12 +418,12 @@ message MuSigTradeExecutionState {
   }
 }
 
-message MuSigV2TradeExecution {
+message MuSigTradeExecution {
   MuSigTradeExecutionState state = 1;
-  MuSigV2TradeExecutionData data = 2;
+  MuSigTradeExecutionData data = 2;
 }
 
-message MuSigV2TradeExecutionData {
+message MuSigTradeExecutionData {
   optional PubKeyShares myPubKeyShares = 1;
   optional contract.ContractSignatureData myContractSignature = 2;
   optional contract.ContractSignatureData peerContractSignature = 3;
@@ -483,12 +445,12 @@ message MuSigV2TradeExecutionData {
   optional musigrpc.CustomCloseTradeResponse customCloseTradeResponse = 19;
   optional SwapTxSignature peerSwapTxSignature = 20;
   optional common.ByteArray peerDepositTx = 21;
-  optional MuSigV2FailureDetails myFailure = 22;
-  optional MuSigV2FailureDetails peerFailure = 23;
+  optional MuSigFailureDetails myFailure = 22;
+  optional MuSigFailureDetails peerFailure = 23;
   optional sint64 tradeCompletedDate = 24;
 }
 
-// MuSig V2 mediation
+// MuSig mediation
 
 message MuSigMediationDecisionState {
   message Init {
@@ -507,13 +469,13 @@ message MuSigMediationDecisionState {
   }
 }
 
-message MuSigV2MediationDecision {
+message MuSigMediationDecision {
   MuSigMediationDecisionState state = 1;
-  MuSigV2MediationDecisionData data = 2;
+  MuSigMediationDecisionData data = 2;
 }
 
-message MuSigV2MediationDecisionData {
-  optional MuSigV2FailureDetails failure = 1;
+message MuSigMediationDecisionData {
+  optional MuSigFailureDetails failure = 1;
 }
 
 message MuSigMediationState {
@@ -536,20 +498,20 @@ message MuSigMediationState {
   }
 }
 
-message MuSigV2Mediation {
+message MuSigMediation {
   MuSigMediationState state = 1;
-  MuSigV2MediationData data = 2;
-  MuSigV2MediationDecision myDecision = 3;
-  MuSigV2MediationDecision peerDecision = 4;
+  MuSigMediationData data = 2;
+  MuSigMediationDecision myDecision = 3;
+  MuSigMediationDecision peerDecision = 4;
 }
 
-message MuSigV2MediationData {
+message MuSigMediationData {
   optional support.MuSigMediationResult result = 1;
   optional bytes signature = 2;
-  optional MuSigV2FailureDetails failure = 3;
+  optional MuSigFailureDetails failure = 3;
 }
 
-// MuSig V2 trade
+// MuSig trade
 
 message MuSigTradeState {
   message Active {
@@ -565,15 +527,15 @@ message MuSigTradeState {
   }
 }
 
-message MuSigV2Trade {
+message MuSigTrade {
   string id = 1;
   MuSigTradeState state = 2;
-  MuSigV2TradeData data = 3;
-  MuSigV2TradeExecution execution = 4;
-  optional MuSigV2Mediation mediation = 5;
+  MuSigTradeData data = 3;
+  MuSigTradeExecution execution = 4;
+  optional MuSigMediation mediation = 5;
 }
 
-message MuSigV2TradeData {
+message MuSigTradeData {
   contract.Contract contract = 1;
   identity.Identity myIdentity = 2;
   TradeRole myRole = 3;
@@ -581,7 +543,7 @@ message MuSigV2TradeData {
   account.AccountPayload myAccountPayload = 5;
 }
 
-// MuSig V2 events
+// MuSig events
 
 message MuSigTakeOfferEvent {
 }
@@ -633,12 +595,6 @@ message TradeArchivedEvent {
 message ExecutionFailedEvent {
 }
 
-message TradeEvent {
-  oneof event {
-    MuSigTradeEvent muSigTradeEvent = 1;
-  }
-}
-
 message MuSigTradeEvent {
   oneof event {
     MuSigTakeOfferEvent takeOffer = 1;
@@ -659,7 +615,7 @@ message MuSigTradeEvent {
   }
 }
 
-// MuSig V2 domain effects
+// MuSig domain effects
 
 message ActivateMediationChat {
 }
@@ -667,21 +623,21 @@ message ActivateMediationChat {
 message ObserveDepositTxConfirmation {
 }
 
-// MuSig V2 store
+// MuSig store
 
-message MuSigV2TradeRecord {
+message MuSigTradeRecord {
   // Protobuf maps cannot contain repeated values directly.
   message ProcessedEventTypes {
-    repeated MuSigV2EventType types = 1;
+    repeated MuSigEventType types = 1;
   }
 
-  MuSigV2Trade trade = 1;
+  MuSigTrade trade = 1;
   repeated common.Event pendingInputs = 2;
   repeated common.ScheduledEvent scheduledEvents = 3;
   repeated common.Effect pendingEffects = 4;
   map<string, ProcessedEventTypes> processedEventTypes = 5;
 }
 
-message MuSigV2TradeStore {
-  map<string, MuSigV2TradeRecord> tradeById = 1;
+message MuSigTradeStore {
+  map<string, MuSigTradeRecord> tradeById = 1;
 }

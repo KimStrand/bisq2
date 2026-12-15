@@ -27,8 +27,8 @@ import bisq.desktop.main.content.components.UserProfileDisplay;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
 import bisq.trade.mu_sig.MuSigTradeUtils;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeService;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.user.identity.UserIdentityService;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationScore;
@@ -83,7 +83,7 @@ public class MuSigTradeDataHeader {
 
         private Controller(ServiceProvider serviceProvider, String peerDescription) {
             userIdentityService = serviceProvider.getUserService().getUserIdentityService();
-            muSigTradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
+            muSigTradeService = serviceProvider.getTradeService().getMuSigTradeService();
             reputationService = serviceProvider.getUserService().getReputationService();
 
             model = new Model(peerDescription);

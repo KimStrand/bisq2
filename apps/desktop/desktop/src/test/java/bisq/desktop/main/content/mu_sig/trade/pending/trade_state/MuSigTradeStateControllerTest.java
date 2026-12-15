@@ -20,9 +20,9 @@ package bisq.desktop.main.content.mu_sig.trade.pending.trade_state;
 import bisq.support.mediation.MediationPayoutDistributionType;
 import bisq.support.mediation.MediationResultReason;
 import bisq.support.mediation.mu_sig.MuSigMediationResult;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Mediation;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel.Progress;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel.Mediation;
+import bisq.trade.mu_sig.MuSigTradeReadModel.Progress;
 import org.junit.jupiter.api.Test;
 
 import java.util.HexFormat;

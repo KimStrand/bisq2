@@ -10,9 +10,9 @@ import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.presentation.formatters.AmountFormatter;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.MuSigTradeUtils;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeService;
 import bisq.user.profile.UserProfile;
 import javafx.scene.Scene;
 import lombok.extern.slf4j.Slf4j;
@@ -87,7 +87,7 @@ public class MuSigPendingTTradesUtils {
         }
     }
 
-    // V2 has no arbitration yet, so this is the V1 way for a trade without an arbitrator.
+    // MuSig has no arbitration yet, so this is the V1 way for a trade without an arbitrator.
     public static void rejectMediationResult(MuSigTradeReadModel trade, MuSigTradeService tradeService) {
         TradeExceptionHandler.handle(tradeService.rejectMediationResult(trade.getId()))
                 .thenAccept(rejected -> {

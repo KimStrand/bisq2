@@ -32,6 +32,7 @@ import bisq.security.SecurityService;
 import bisq.settings.SettingsService;
 import bisq.support.SupportService;
 import bisq.trade.TradeService;
+import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.user.UserService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,8 +65,7 @@ class MuSigServiceTest {
         when(offers.shutdownMuSigOfferService()).thenReturn(CompletableFuture.completedFuture(true));
         SettingsService settings = mock(SettingsService.class);
         when(settings.getMuSigActivated()).thenReturn(activated);
-        when(trades.getMuSigTradeService()).thenReturn(mock(bisq.trade.mu_sig.MuSigTradeService.class));
-        when(trades.getMuSigV2TradeService()).thenReturn(mock(bisq.trade.mu_sig_v2.MuSigTradeService.class));
+        when(trades.getMuSigTradeService()).thenReturn(mock(MuSigTradeService.class));
         when(trades.initializeMuSigTradeService()).thenReturn(CompletableFuture.completedFuture(true));
         when(trades.shutdownMuSigTradeService()).thenReturn(CompletableFuture.completedFuture(true));
         service = new MuSigService(mock(PersistenceService.class),

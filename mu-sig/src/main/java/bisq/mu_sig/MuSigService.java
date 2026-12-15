@@ -18,20 +18,14 @@
 package bisq.mu_sig;
 
 import bisq.account.AccountService;
-import bisq.account.accounts.Account;
 import bisq.account.accounts.AccountPayload;
 import bisq.account.payment_method.PaymentMethod;
-import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.bonded_roles.BondedRolesService;
 import bisq.bonded_roles.security_manager.alert.AlertService;
 import bisq.chat.ChatService;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannel;
-import bisq.chat.mu_sig.open_trades.MuSigOpenTradeChannelService;
-import bisq.chat.priv.LeavePrivateChatManager;
 import bisq.common.application.DevMode;
 import bisq.common.application.LifecycleService;
 import bisq.common.market.Market;
-import bisq.common.monetary.Monetary;
 import bisq.common.observable.Observable;
 import bisq.common.observable.Pin;
 import bisq.common.observable.collection.ReadOnlyObservableSet;
@@ -61,15 +55,14 @@ import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.trade.TradeRestrictedException;
 import bisq.trade.TradeService;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.arbitration.MuSigTraderArbitrationService;
 import bisq.trade.mu_sig.mediation.MuSigTraderMediationService;
 import bisq.trade.mu_sig.protocol.MuSigProtocol;
-import bisq.trade.mu_sig_v2.InitializeTrade;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.protocol.MuSigFailureCategory;
-import bisq.trade.mu_sig_v2.protocol.MuSigProtocolException;
+import bisq.trade.mu_sig.InitializeTrade;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeService;
+import bisq.trade.mu_sig.protocol.MuSigFailureCategory;
+import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.user.UserService;
 import bisq.user.banned.BannedUserService;
 import bisq.user.banned.RateLimitExceededException;
@@ -104,7 +97,6 @@ public class MuSigService extends LifecycleService {
     private final ContractService contractService;
     private final UserService userService;
     private final ChatService chatService;
-    private final LeavePrivateChatManager leavePrivateChatManager;
     private final SettingsService settingsService;
     private final SupportService supportService;
     private final NotificationService notificationService;
@@ -118,12 +110,10 @@ public class MuSigService extends LifecycleService {
     private final Observable<Boolean> muSigActivated = new Observable<>(false);
     @Getter
     private final Observable<MuSigOffer> selectedMuSigOffer = new Observable<>();
-    private final MuSigTradeService muSigTradeService;
     private final MuSigTraderMediationService muSigTraderMediationService;
     private final MuSigTraderArbitrationService muSigTraderArbitrationService;
-    private final MuSigOpenTradeChannelService muSigOpenTradeChannelService;
     private final UserProfileService userProfileService;
-    private final bisq.trade.mu_sig_v2.MuSigTradeService muSigV2TradeService;
+    private final MuSigTradeService muSigTradeService;
     private final Clock clock;
     private Pin muSigActivatedPin;
 
@@ -185,7 +175,6 @@ public class MuSigService extends LifecycleService {
         this.contractService = contractService;
         this.userService = userService;
         this.chatService = chatService;
-        leavePrivateChatManager = chatService.getLeavePrivateChatManager();
         this.settingsService = settingsService;
         this.supportService = supportService;
         this.notificationService = notificationService;
@@ -196,12 +185,9 @@ public class MuSigService extends LifecycleService {
         bannedUserService = userService.getBannedUserService();
         this.clock = clock;
         muSigTradeService = tradeService.getMuSigTradeService();
-        muSigV2TradeService = tradeService.getMuSigV2TradeService();
-        muSigTraderMediationService = muSigV2TradeService.getMuSigTraderMediationService();
-        muSigTraderArbitrationService = muSigV2TradeService.getMuSigTraderArbitrationService();
-        muSigOpenTradeChannelService = chatService.getMuSigOpenTradeChannelService();
+        muSigTraderMediationService = muSigTradeService.getMuSigTraderMediationService();
+        muSigTraderArbitrationService = muSigTradeService.getMuSigTraderArbitrationService();
     }
-
 
     /* --------------------------------------------------------------------- */
     // Service
@@ -222,7 +208,6 @@ public class MuSigService extends LifecycleService {
         return CompletableFuture.completedFuture(true);
     }
 
-
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
         CompletableFuture<Boolean> deactivation = CompletableFuture.completedFuture(true);
@@ -237,7 +222,6 @@ public class MuSigService extends LifecycleService {
         }
         return deactivation;
     }
-
 
     /* --------------------------------------------------------------------- */
     // LifecycleService
@@ -258,7 +242,6 @@ public class MuSigService extends LifecycleService {
                 )
                 .thenApply(list -> list.stream().allMatch(result -> result));
     }
-
 
     /* --------------------------------------------------------------------- */
     // Offer API
@@ -301,14 +284,13 @@ public class MuSigService extends LifecycleService {
         muSigOfferService.republishMyOffers();
     }
 
-
     /* --------------------------------------------------------------------- */
     // Trade API
     /* --------------------------------------------------------------------- */
 
     /** Whether this taker has a trade for the offer which is not archived. Taking it again needs a confirmation. */
     public boolean wasOfferAlreadyTaken(MuSigOffer muSigOffer, NetworkId takerNetworkId) {
-        return muSigV2TradeService.wasOfferAlreadyTaken(muSigOffer, takerNetworkId);
+        return muSigTradeService.wasOfferAlreadyTaken(muSigOffer, takerNetworkId);
     }
 
     /**
@@ -361,7 +343,7 @@ public class MuSigService extends LifecycleService {
                     arbitrator,
                     takeOffer.getMarketPrice());
             String tradeId = command.getTradeId();
-            return muSigV2TradeService.initializeTrade(command)
+            return muSigTradeService.initializeTrade(command)
                     .whenComplete((ignored, failure) -> {
                         if (failure == null) {
                             return;
@@ -376,114 +358,10 @@ public class MuSigService extends LifecycleService {
                             log.warn("Taking offer failed for trade {}", StringUtils.sanitizeForLog(tradeId), failure);
                         }
                     })
-                    .thenApply(ignored -> muSigV2TradeService.getTradeReadModel(tradeId));
+                    .thenApply(ignored -> muSigTradeService.getTradeReadModel(tradeId));
         } catch (Exception exception) {
             return CompletableFuture.failedFuture(exception);
         }
-    }
-
-    // The methods below, down to closeTrade, belong to V1. The application does not call them any more. They stay
-    // until V1 is removed, so that V1 and V2 can be compared.
-
-    // The market price is passed in by the caller: it must be the same snapshot the take-offer
-    // amounts were validated against, so the contract stores a price consistent with its own
-    // amounts. Fetching a fresh price here could store a divergent one (see the take-offer
-    // specification, "Handoff to the trade protocol").
-    public MuSigProtocol takerCreatesProtocol(UserIdentity takerIdentity,
-                                              MuSigOffer muSigOffer,
-                                              Monetary takersBaseSideAmount,
-                                              Monetary takersQuoteSideAmount,
-                                              PaymentMethodSpec<?> takersPaymentMethodSpec,
-                                              Account<?, ?> takersAccount,
-                                              long marketPrice)
-            throws UserProfileBannedException, NoMuSigMediatorAvailableException,
-            NoMuSigArbitratorAvailableException, RateLimitExceededException, UserProfileIgnoredException {
-
-        checkArgument(isActivated());
-        String makersUserProfileId = muSigOffer.getMakersUserProfileId();
-        validateUserProfile(makersUserProfileId);
-        validateUserProfile(takerIdentity.getId());
-        if (userProfileService.isChatUserIgnored(makersUserProfileId)) {
-            throw new UserProfileIgnoredException(makersUserProfileId);
-        }
-
-        Optional<UserProfile> mediator = muSigTraderMediationService.selectMediator(makersUserProfileId,
-                takerIdentity.getId(),
-                muSigOffer.getId());
-        if (!DevMode.isDevMode() && mediator.isEmpty()) {
-            throw new NoMuSigMediatorAvailableException();
-        }
-
-        Optional<UserProfile> arbitrator = muSigTraderArbitrationService.selectArbitrator(makersUserProfileId,
-                takerIdentity.getId(),
-                muSigOffer.getId(),
-                mediator.map(UserProfile::getId));
-        if (!DevMode.isDevMode() && arbitrator.isEmpty()) {
-            throw new NoMuSigArbitratorAvailableException();
-        }
-
-        log.info("Selected mediator for trade {}: {}", muSigOffer.getShortId(), mediator.map(UserProfile::getUserName).orElse("N/A"));
-        log.info("Market price for trade {}: {}", muSigOffer.getShortId(), marketPrice);
-        return takerCreatesProtocol(takerIdentity,
-                muSigOffer,
-                takersBaseSideAmount,
-                takersQuoteSideAmount,
-                takersPaymentMethodSpec,
-                takersAccount.getAccountPayload(),
-                mediator,
-                arbitrator,
-                marketPrice);
-    }
-
-    private MuSigProtocol takerCreatesProtocol(UserIdentity takerIdentity,
-                                               MuSigOffer muSigOffer,
-                                               Monetary takersBaseSideAmount,
-                                               Monetary takersQuoteSideAmount,
-                                               PaymentMethodSpec<?> takersPaymentMethodSpec,
-                                               AccountPayload<?> takersAccountPayload,
-                                               Optional<UserProfile> mediator,
-                                               Optional<UserProfile> arbitrator,
-                                               long marketPrice) {
-        return muSigTradeService.takerCreatesProtocol(takerIdentity.getIdentity(),
-                muSigOffer,
-                takersBaseSideAmount,
-                takersQuoteSideAmount,
-                takersPaymentMethodSpec,
-                takersAccountPayload,
-                mediator,
-                arbitrator,
-                muSigOffer.getPriceSpec(),
-                marketPrice);
-    }
-
-    public void createMuSigOpenTradeChannel(MuSigTrade muSigTrade, UserIdentity takerIdentity) {
-        checkArgument(isActivated());
-        String tradeId = muSigTrade.getId();
-        Optional<MuSigOpenTradeChannel> channel = muSigOpenTradeChannelService.findChannelByTradeId(tradeId);
-        if (channel.isEmpty()) {
-            Optional<UserProfile> makersUserProfile = userProfileService.findUserProfile(muSigTrade.getOffer().getMakersUserProfileId());
-            checkArgument(makersUserProfile.isPresent(), "Makers user profile is not present");
-            muSigOpenTradeChannelService.traderFindOrCreatesChannel(tradeId,
-                    takerIdentity,
-                    makersUserProfile.get(),
-                    muSigTrade.getContract().getMediator(),
-                    muSigTrade.getContract().getArbitrator());
-        } else {
-            log.warn("When taking an offer it is expected that no MuSigOpenTradeChannel for that trade ID exist yet. " +
-                    "In case of failed take offer attempts though it might be that there is a channel present.");
-        }
-    }
-
-    public void takeOffer(MuSigTrade muSigTrade) {
-        checkArgument(isActivated());
-        // Starts the trade protocol
-        muSigTradeService.takeOffer(muSigTrade);
-    }
-
-    public void closeTrade(MuSigTrade muSigTrade, MuSigOpenTradeChannel channel) {
-        checkArgument(isActivated());
-        muSigTradeService.closeTrade(muSigTrade);
-        leavePrivateChatManager.leaveChannel(channel);
     }
 
     /* --------------------------------------------------------------------- */
@@ -491,7 +369,6 @@ public class MuSigService extends LifecycleService {
     /* --------------------------------------------------------------------- */
 
     // TODO: sort and store custom markets
-
 
     /* --------------------------------------------------------------------- */
     // Misc

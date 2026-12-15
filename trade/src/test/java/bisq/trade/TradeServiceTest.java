@@ -37,7 +37,6 @@ import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -57,18 +56,16 @@ class TradeServiceTest {
     }
 
     @Test
-    void theMuSigTradeServiceRunsV2AndNotV1() throws Exception {
+    void theMuSigTradeServiceRunsV2() throws Exception {
         assertTrue(service.initializeMuSigTradeService().get(10, TimeUnit.SECONDS));
 
         try {
-            verify(networkService).subscribeToConfidentialMessages(service.getMuSigV2TradeService());
-            // V1 and V2 listen to the same messages, so both would answer one take offer request.
+            verify(networkService).subscribeToConfidentialMessages(service.getMuSigTradeService());
             verify(networkService, never()).addConfidentialMessageListener(any());
-            assertNull(service.getMuSigTradeService().getMusigGrpcClient().getBlockingStub());
         } finally {
             assertTrue(service.shutdownMuSigTradeService().get(10, TimeUnit.SECONDS));
         }
-        verify(networkService).removeConfidentialMessageListener(service.getMuSigV2TradeService());
+        verify(networkService).removeConfidentialMessageListener(service.getMuSigTradeService());
     }
 
     private TradeService createService() {

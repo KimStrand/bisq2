@@ -20,8 +20,8 @@ user of a two-party chat, or the traders and dispute agents of a trade, without 
 6. A mediation request of a trader carries only those messages of the trade channel whose trade ID is the trade ID of
    the channel, whose channel ID is the channel ID of that trade ID (`BisqEasyOpenTradeChannel.createId`,
    `MuSigOpenTradeChannel.createId`) and whose sender is one of the two traders, because the mediator ignores a request
-   with any other message (`BisqEasyMediationRequestService.requestMediation`,
-   `MuSigTraderMediationService.requestMediation`, and `MediationRequestedEventHandler` of MuSig V2).
+   with any other message (`BisqEasyMediationRequestService.requestMediation` and `MediationRequestedEventHandler` of
+   MuSig).
 7. The receiver is the receiver profile ID of the message or reaction. A message or reaction names its receiver twice:
    by the receiver profile ID and by the receiver network ID. The node decrypts it only with the key of the receiver
    network ID. A node ignores a received message or reaction whose receiver profile ID is not the ID of its receiver

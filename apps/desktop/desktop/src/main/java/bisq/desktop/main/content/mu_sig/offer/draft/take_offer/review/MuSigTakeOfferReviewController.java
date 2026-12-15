@@ -55,8 +55,8 @@ import bisq.support.arbitration.mu_sig.NoMuSigArbitratorAvailableException;
 import bisq.support.mediation.mu_sig.NoMuSigMediatorAvailableException;
 import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.trade.TradeRestrictedException;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.protocol.MuSigV2FailureDetails;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.protocol.MuSigFailureDetails;
 import bisq.user.banned.BannedUserService;
 import bisq.user.banned.RateLimitExceededException;
 import bisq.user.banned.UserProfileBannedException;
@@ -324,7 +324,7 @@ public class MuSigTakeOfferReviewController implements Controller {
     }
 
     private void onTradeFailure(CompletableFuture<MuSigTradeReadModel> attempt,
-                                MuSigV2FailureDetails details,
+                                MuSigFailureDetails details,
                                 boolean atPeer) {
         if (takeOfferAttempt != attempt) {
             return;

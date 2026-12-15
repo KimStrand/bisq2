@@ -18,6 +18,7 @@
 package bisq.application;
 
 import bisq.common.proto.ProtoResolver;
+import bisq.common.proto.ProtobufUtils;
 import bisq.network.p2p.services.data.storage.StorableTypesRegistry;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.ImportTree;
@@ -25,6 +26,8 @@ import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.util.JavacTask;
+import com.google.protobuf.Any;
+import com.google.protobuf.Message;
 import com.sun.source.util.TreeScanner;
 import org.junit.jupiter.api.Test;
 
@@ -60,6 +63,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * <p>
  * Each registry is pinned separately, because a type dropped from one of the two still leaves that registry unable to
  * decode it while StorableTypesRegistry looks untouched.
+ * <p>
+ * StateMachineResolver reads the work which a trade saves: pending inputs, scheduled events and pending effects. A
+ * missing or misnamed registration makes the trade store skip every trade which saved such work.
  */
 class ResolverConfigTest {
     private static final Set<String> EXPECTED_CLASS_NAMES = new TreeSet<>(List.of(
@@ -191,6 +197,14 @@ class ResolverConfigTest {
             "user.AuthorizeSignedWitnessRequest",
             "user.AuthorizeTimestampRequest"));
 
+    private static final Set<String> STATE_MACHINE_TYPES = new TreeSet<>(List.of(
+            "common.SendMessage",
+            "network.EnvelopePayloadMessage",
+            "network.identity.NetworkId",
+            "trade.ActivateMediationChat",
+            "trade.MuSigTradeEvent",
+            "trade.ObserveDepositTxConfirmation"));
+
     @Test
     void storableTypesRegistryHoldsTheExpectedTypes() {
         ResolverConfig.config();
@@ -245,6 +259,32 @@ class ResolverConfigTest {
         assertEquals(NETWORK_MESSAGE_TYPES, typesRegisteredIn("NetworkMessageResolver", registrations));
     }
 
+    /**
+     * A state machine registration names the generated protobuf class rather than the Java class, and decodes with a
+     * lambda or a method reference. The compiler already ties the decoder to the protobuf class, because addResolver
+     * takes that class as a type parameter. So only the wire name and the protobuf class are checked here.
+     */
+    @Test
+    void everyStateMachineRegistrationNamesItsProtobufType() throws Exception {
+        List<StateMachineRegistration> registrations = parseStateMachineRegistrations();
+
+        List<String> violations = new ArrayList<>();
+        for (StateMachineRegistration registration : registrations) {
+            Message defaultInstance = (Message) Class.forName(registration.protobufClass())
+                    .getMethod("getDefaultInstance")
+                    .invoke(null);
+            String derived = ProtobufUtils.getProtoType(Any.pack(defaultInstance));
+            if (!registration.protoTypeName().equals(derived)) {
+                violations.add(registration.protoTypeName() + " is registered with " + registration.protobufClass()
+                        + " whose proto type name is " + derived);
+            }
+        }
+        assertEquals(List.of(), violations);
+        assertEquals(STATE_MACHINE_TYPES, registrations.stream()
+                .map(StateMachineRegistration::protoTypeName)
+                .collect(Collectors.toCollection(TreeSet::new)));
+    }
+
     private static Set<String> typesRegisteredIn(String registry, List<Registration> registrations) {
         return registrations.stream()
                 .filter(registration -> registry.equals(registration.registry()))
@@ -255,6 +295,44 @@ class ResolverConfigTest {
     private static final Set<String> REGISTRIES = Set.of("DistributedDataResolver", "NetworkMessageResolver");
 
     private record Registration(String registry, String protoTypeName, String clazz, String resolverOwner) {
+    }
+
+    private record StateMachineRegistration(String protoTypeName, String protobufClass) {
+    }
+
+    /**
+     * Reads the StateMachineResolver registrations, which name the protobuf class in full, for example
+     * {@code bisq.trade.protobuf.MuSigTradeEvent.class}. A call in another form is reported rather than skipped.
+     */
+    private static List<StateMachineRegistration> parseStateMachineRegistrations() throws IOException {
+        List<StateMachineRegistration> registrations = new ArrayList<>();
+        List<String> unrecognised = new ArrayList<>();
+        new TreeScanner<Void, Void>() {
+            @Override
+            public Void visitMethodInvocation(MethodInvocationTree node, Void unused) {
+                if (node.getMethodSelect() instanceof MemberSelectTree select
+                        && "addResolver".contentEquals(select.getIdentifier())
+                        && "StateMachineResolver".equals(select.getExpression().toString())) {
+                    if (node.getArguments().size() == 3
+                            && node.getArguments().get(0) instanceof LiteralTree protoTypeName
+                            && node.getArguments().get(1) instanceof MemberSelectTree classLiteral
+                            && "class".contentEquals(classLiteral.getIdentifier())
+                            && classLiteral.getExpression().toString().contains(".")) {
+                        registrations.add(new StateMachineRegistration(protoTypeName.getValue().toString(),
+                                classLiteral.getExpression().toString()));
+                    } else {
+                        unrecognised.add(node.toString());
+                    }
+                }
+                return super.visitMethodInvocation(node, unused);
+            }
+        }.scan(compilationUnit(), null);
+
+        assertEquals(List.of(), unrecognised,
+                "A state machine registration in this form is not checked by anything. Write it as "
+                        + "addResolver(\"proto.TypeName\", bisq.module.protobuf.TypeName.class, decoder), or teach "
+                        + "parseStateMachineRegistrations to read the new form");
+        return registrations;
     }
 
     /**

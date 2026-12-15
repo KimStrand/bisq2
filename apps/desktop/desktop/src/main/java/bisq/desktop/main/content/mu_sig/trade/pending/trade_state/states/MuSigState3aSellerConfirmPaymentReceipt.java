@@ -27,7 +27,7 @@ import bisq.desktop.common.utils.TradeExceptionHandler;
 import bisq.desktop.components.controls.MaterialTextArea;
 import bisq.desktop.components.controls.WrappingText;
 import bisq.i18n.Res;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.layout.VBox;

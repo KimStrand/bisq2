@@ -67,10 +67,7 @@ public class TradeService implements Service, ServiceProvider {
     private final UserService userService;
     private final SettingsService settingsService;
     private final AccountService accountService;
-    // MuSig V1. It is created for the classes which V2 shares with it. Nothing starts it, because it listens to the
-    // same messages as V2, and both would answer one take offer request.
     private final MuSigTradeService muSigTradeService;
-    private final bisq.trade.mu_sig_v2.MuSigTradeService muSigV2TradeService;
     private final DelayedPayoutTxReceiverService delayedPayoutTxReceiverService;
     private final BurningmanService burningmanService;
 
@@ -106,9 +103,7 @@ public class TradeService implements Service, ServiceProvider {
         bisqEasyTradeService = new BisqEasyTradeService(this, appType);
         MuSigTradeService.Config muSigConfig = MuSigTradeService.Config.from(config.getMuSigConfig());
         muSigTradeService = new MuSigTradeService(muSigConfig, this, appType);
-        muSigV2TradeService = new bisq.trade.mu_sig_v2.MuSigTradeService(muSigConfig, this, appType);
     }
-
 
     /* --------------------------------------------------------------------- */
     // Service
@@ -129,11 +124,11 @@ public class TradeService implements Service, ServiceProvider {
 
     public CompletableFuture<Boolean> initializeMuSigTradeService() {
         log.info("initialize MuSigTradeService");
-        return muSigV2TradeService.initialize();
+        return muSigTradeService.initialize();
     }
 
     public CompletableFuture<Boolean> shutdownMuSigTradeService() {
         log.info("shutdown MuSigTradeService");
-        return muSigV2TradeService.shutdown();
+        return muSigTradeService.shutdown();
     }
 }

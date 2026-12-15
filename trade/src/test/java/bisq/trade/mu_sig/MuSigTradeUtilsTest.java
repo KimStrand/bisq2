@@ -17,8 +17,6 @@
 
 package bisq.trade.mu_sig;
 
-import bisq.account.accounts.AccountPayload;
-import bisq.account.payment_method.PaymentMethod;
 import bisq.account.payment_method.PaymentMethodSpec;
 import bisq.account.payment_method.PaymentMethodSpecUtil;
 import bisq.account.payment_method.crypto.CryptoPaymentMethod;
@@ -30,26 +28,18 @@ import bisq.common.network.TransportType;
 import bisq.common.market.Market;
 import bisq.common.monetary.Monetary;
 import bisq.contract.mu_sig.MuSigContract;
-import bisq.identity.Identity;
 import bisq.network.identity.NetworkId;
 import bisq.offer.Direction;
 import bisq.offer.options.CollateralOption;
 import bisq.offer.mu_sig.MuSigOffer;
-import bisq.security.keys.I2PKeyGeneration;
-import bisq.security.keys.KeyBundle;
 import bisq.security.keys.KeyGeneration;
 import bisq.security.keys.PubKey;
-import bisq.security.keys.TorKeyGeneration;
-import com.google.protobuf.Message;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static bisq.offer.options.OfferOptionUtil.createSaltedAccountPayloadHash;
 
 class MuSigTradeUtilsTest {
     @Test
@@ -78,42 +68,6 @@ class MuSigTradeUtilsTest {
         assertEquals("XMR", nonBtcSideMonetary.getCode());
     }
 
-    @Test
-    void matchesMakersSaltedAccountPayloadHashWhenTakerReceivesPeersAccountPayload() {
-        TestAccountPayload accountPayload = new TestAccountPayload(new byte[]{1, 2, 3});
-        MuSigContract contract = createContractWithPeerHashes(
-                createBtcFiatMarket(),
-                createSaltedAccountPayloadHash(accountPayload, "test-id"),
-                createSaltedAccountPayloadHash(new TestAccountPayload(new byte[]{9, 9, 9}), "test-id"));
-        MuSigTrade trade = createTrade(contract, true);
-
-        assertTrue(MuSigTradeUtils.doesPeerAccountPayloadMatchContract(trade, accountPayload));
-    }
-
-    @Test
-    void matchesTakersSaltedAccountPayloadHashWhenMakerReceivesPeersAccountPayload() {
-        TestAccountPayload accountPayload = new TestAccountPayload(new byte[]{4, 5, 6});
-        MuSigContract contract = createContractWithPeerHashes(
-                createBtcFiatMarket(),
-                createSaltedAccountPayloadHash(new TestAccountPayload(new byte[]{9, 9, 9}), "test-id"),
-                createSaltedAccountPayloadHash(accountPayload, "test-id"));
-        MuSigTrade trade = createTrade(contract, false);
-
-        assertTrue(MuSigTradeUtils.doesPeerAccountPayloadMatchContract(trade, accountPayload));
-    }
-
-    @Test
-    void returnsFalseWhenPeerAccountPayloadHashDoesNotMatchContract() {
-        TestAccountPayload accountPayload = new TestAccountPayload(new byte[]{1, 2, 3});
-        MuSigContract contract = createContractWithPeerHashes(
-                createBtcFiatMarket(),
-                createSaltedAccountPayloadHash(new TestAccountPayload(new byte[]{9, 9, 9}), "test-id"),
-                createSaltedAccountPayloadHash(new TestAccountPayload(new byte[]{8, 8, 8}), "test-id"));
-        MuSigTrade trade = createTrade(contract, true);
-
-        assertFalse(MuSigTradeUtils.doesPeerAccountPayloadMatchContract(trade, accountPayload));
-    }
-
     private MuSigContract createContract(Market market, long baseSideAmount, long quoteSideAmount) {
         PaymentMethodSpec<?> nonBtcPaymentMethodSpec = market.isBaseCurrencyBitcoin()
                 ? PaymentMethodSpecUtil.createPaymentMethodSpec(FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER), "USD")
@@ -140,58 +94,6 @@ class MuSigTradeUtilsTest {
                 0);
     }
 
-    private MuSigContract createContractWithPeerHashes(Market market, byte[] makerHash, byte[] takerHash) {
-        PaymentMethod<?> paymentMethod = FiatPaymentMethod.fromPaymentRail(FiatPaymentRail.ACH_TRANSFER);
-        MuSigOffer offer = new MuSigOffer("test-id",
-                createNetworkId("maker", 9998),
-                Direction.BUY,
-                market,
-                null,
-                null,
-                List.of(paymentMethod),
-                List.of(new CollateralOption(0.25, 0.25),
-                        new bisq.offer.options.AccountOption(
-                        paymentMethod,
-                        "0123456789abcdef0123456789abcdef01234567",
-                        Optional.empty(),
-                        List.of(),
-                        Optional.empty(),
-                        List.of(),
-                        makerHash)),
-                "1.0.0");
-        PaymentMethodSpec<?> quoteSpec = PaymentMethodSpecUtil.createPaymentMethodSpec(paymentMethod, "USD");
-        return new MuSigContract(System.currentTimeMillis(),
-                offer,
-                createNetworkId("taker", 9999),
-                111L,
-                222L,
-                quoteSpec,
-                takerHash,
-                Optional.empty(),
-                Optional.empty(),
-                null,
-                0);
-    }
-
-    private MuSigTrade createTrade(MuSigContract contract, boolean isTaker) {
-        Identity myIdentity = createIdentity(isTaker ? contract.getTaker().getNetworkId() : contract.getMaker().getNetworkId());
-        return new MuSigTrade(contract,
-                true,
-                isTaker,
-                myIdentity,
-                contract.getOffer(),
-                contract.getTaker().getNetworkId(),
-                contract.getMaker().getNetworkId());
-    }
-
-    private Identity createIdentity(NetworkId networkId) {
-        KeyBundle keyBundle = new KeyBundle("test-key-bundle",
-                KeyGeneration.generateDefaultEcKeyPair(),
-                TorKeyGeneration.generateKeyPair(),
-                I2PKeyGeneration.generateKeyPair());
-        return new Identity("test-id", networkId, keyBundle);
-    }
-
     private NetworkId createNetworkId(String keyIdSuffix, int port) {
         AddressByTransportTypeMap addresses = new AddressByTransportTypeMap(Map.of(
                 TransportType.CLEAR, new ClearnetAddress("127.0.0.1", port)));
@@ -205,44 +107,5 @@ class MuSigTradeUtilsTest {
 
     private Market createCryptoBtcMarket() {
         return new Market("XMR", "BTC", "Monero", "Bitcoin");
-    }
-
-    private static final class TestAccountPayload extends AccountPayload<PaymentMethod<?>> {
-        private final byte[] serializedForHash;
-
-        private TestAccountPayload(byte[] serializedForHash) {
-            super("test-account-id", new byte[32]);
-            this.serializedForHash = serializedForHash;
-        }
-
-        @Override
-        public byte[] serializeForHash() {
-            return serializedForHash;
-        }
-
-        @Override
-        public Message.Builder getBuilder(boolean serializeForHash) {
-            throw new UnsupportedOperationException("Not required for this test");
-        }
-
-        @Override
-        public byte[] getBisq1CompatibleFingerprint() {
-            throw new UnsupportedOperationException("Not required for this test");
-        }
-
-        @Override
-        protected byte[] getBisq2Fingerprint() {
-            throw new UnsupportedOperationException("Not required for this test");
-        }
-
-        @Override
-        public PaymentMethod<?> getPaymentMethod() {
-            throw new UnsupportedOperationException("Not required for this test");
-        }
-
-        @Override
-        public String getAccountDataDisplayString() {
-            throw new UnsupportedOperationException("Not required for this test");
-        }
     }
 }

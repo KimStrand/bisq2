@@ -17,50 +17,23 @@
 
 package bisq.trade.mu_sig.protocol;
 
-import bisq.common.fsm.Event;
-import bisq.common.fsm.EventHandler;
-import bisq.common.fsm.FsmException;
-import bisq.trade.ServiceProvider;
-import bisq.trade.mu_sig.MuSigTrade;
-import bisq.trade.protocol.TradeProtocol;
-import lombok.extern.slf4j.Slf4j;
+import bisq.common.statemachine.Event;
+import bisq.common.statemachine.StateMachineDefinition;
 
-import java.lang.reflect.InvocationTargetException;
-
-@Slf4j
-public abstract class MuSigProtocol extends TradeProtocol<MuSigTrade> {
+/**
+ * Base of the MuSig protocols. Each protocol defines one flow of a trade. This class holds what belongs to all of
+ * them: the protocol version, the list of the flows, and the event family and the two contexts which every flow uses.
+ *
+ * @param <S> flow state family
+ * @param <D> accumulated flow data
+ */
+public abstract class MuSigProtocol<S, D>
+        extends StateMachineDefinition<S, D, Event, MuSigReadOnlyContext, MuSigProtocolContext> {
     public static final String VERSION = "1.0.0";
 
-    public MuSigProtocol(ServiceProvider serviceProvider, MuSigTrade model) {
-        super(VERSION, serviceProvider, model);
-    }
-
-    @Override
-    protected <E extends Event> EventHandler<E> newEventHandlerFromClass(Class<? extends EventHandler<E>> handlerClass) {
-        try {
-            return handlerClass.getDeclaredConstructor(ServiceProvider.class, MuSigTrade.class).newInstance(serviceProvider, model);
-        } catch (InstantiationException | IllegalAccessException | InvocationTargetException |
-                 NoSuchMethodException e) {
-            throw new MuSigProtocolException(e);
-        }
-    }
-
-    @Override
-    public void handle(Event event) {
-        try {
-            super.handle(event);
-        } catch (FsmException fsmException) {
-            // We ignore the exception as we handle FsmExceptions in the base class as an error state.
-            // The client need to listen for that state for error handling.
-        }
-    }
-
-    @Override
-    protected void persist() {
-        getServiceProvider().getMuSigTradeService().persist();
-    }
-
-    public MuSigTrade getTrade() {
-        return getModel();
-    }
+    /**
+     * The flows of a trade. The trade store saves each flow under its name. A renamed constant makes every trade
+     * unreadable which was saved before.
+     */
+    public enum Flow { TRADE, EXECUTION, MEDIATION, MY_MEDIATION_DECISION, PEER_MEDIATION_DECISION }
 }

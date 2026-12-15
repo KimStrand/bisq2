@@ -37,7 +37,7 @@ import bisq.presentation.formatters.DateFormatter;
 import bisq.presentation.formatters.PriceFormatter;
 import bisq.presentation.formatters.TimeFormatter;
 import bisq.trade.mu_sig.MuSigTradeUtils;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.ReputationScore;
 import bisq.user.reputation.ReputationService;

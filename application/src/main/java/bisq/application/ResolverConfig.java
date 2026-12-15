@@ -86,10 +86,10 @@ import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_B;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_D;
-import bisq.trade.mu_sig_v2.protocol.execution.ObserveDepositTxConfirmation;
-import bisq.trade.mu_sig_v2.protocol.mediation.ActivateMediationChat;
+import bisq.trade.mu_sig.protocol.execution.ObserveDepositTxConfirmation;
+import bisq.trade.mu_sig.protocol.mediation.ActivateMediationChat;
 import bisq.trade.protocol.messages.TradeMessage;
-import bisq.trade.protocol.v2.events.TradeEvent;
+import bisq.trade.mu_sig.protocol.events.MuSigTradeEvent;
 import bisq.user.banned.BannedUserProfileData;
 import bisq.user.profile.UserProfile;
 import bisq.user.reputation.data.AuthorizedAccountAgeData;
@@ -168,8 +168,8 @@ public class ResolverConfig {
                 proto -> SendMessage.fromProto(proto,
                         any -> ExternalNetworkMessage.class.cast(StateMachineResolver.fromAny(any)),
                         any -> NetworkId.class.cast(StateMachineResolver.fromAny(any))));
-        StateMachineResolver.addResolver("trade.TradeEvent", bisq.trade.protobuf.TradeEvent.class,
-                TradeEvent::fromProto);
+        StateMachineResolver.addResolver("trade.MuSigTradeEvent", bisq.trade.protobuf.MuSigTradeEvent.class,
+                MuSigTradeEvent::fromProto);
         StateMachineResolver.addResolver("trade.ActivateMediationChat", bisq.trade.protobuf.ActivateMediationChat.class,
                 ActivateMediationChat::fromProto);
         StateMachineResolver.addResolver("trade.ObserveDepositTxConfirmation", bisq.trade.protobuf.ObserveDepositTxConfirmation.class,

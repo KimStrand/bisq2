@@ -26,8 +26,8 @@ import bisq.desktop.components.controls.WrappingText;
 import bisq.desktop.main.content.mu_sig.trade.components.MuSigWaitingAnimation;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.trade.mu_sig.MuSigTradeFormatter;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
-import bisq.trade.mu_sig_v2.MuSigTradeService;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeService;
 import javafx.geometry.Pos;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -47,7 +47,7 @@ public abstract class MuSigBaseState {
         protected Controller(ServiceProvider serviceProvider,
                              MuSigTradeReadModel trade,
                              MuSigOpenTradeChannel channel) {
-            tradeService = serviceProvider.getTradeService().getMuSigV2TradeService();
+            tradeService = serviceProvider.getTradeService().getMuSigTradeService();
             accountService = serviceProvider.getAccountService();
 
             model = createModel(trade, channel);

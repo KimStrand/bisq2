@@ -35,7 +35,7 @@ import bisq.desktop.components.overlay.Popup;
 import bisq.i18n.Res;
 import bisq.mu_sig.MuSigService;
 import bisq.support.moderator.ModerationRequestService;
-import bisq.trade.mu_sig_v2.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeReadModel;
 import bisq.user.profile.UserProfile;
 import de.jensd.fx.fontawesome.AwesomeIcon;
 import javafx.beans.property.BooleanProperty;
