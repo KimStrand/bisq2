@@ -735,7 +735,7 @@ class MuSigTradeSerializationTest extends MuSigTradePersistenceFixture {
                 new MediationRequestedEvent(),
                 new TradeArchivedEvent(),
                 new ExecutionFailedEvent(),
-                new MuSigProcessingFailedEvent(TradeProtocolFailure.UNKNOWN, "Local failure", "Local stack trace"),
+                new MuSigProcessingFailedEvent(TradeProtocolFailure.UNKNOWN, "Local failure", "Local stack trace", true),
                 new MuSigReportErrorMessage(id,
                         tradeId,
                         version,

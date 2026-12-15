@@ -265,6 +265,20 @@ class MuSigTradeReadModelStoreTest {
     }
 
     @Test
+    void theProgressAllowsAMediationResultRejectionExactlyWhenTheProtocolDoes() throws Exception {
+        var result = mock(MuSigMediationResult.class);
+        when(result.getMediationPayoutDistributionType()).thenReturn(MediationPayoutDistributionType.CUSTOM_PAYOUT);
+        var closedWithResult = MuSigMediation.initial()
+                .withCase(FlowSnapshot.of(new MuSigMediationState.Closed(), MuSigMediationData.initial()
+                        .withResult(new MuSigMediationData.SignedResult(result, new ByteArray(new byte[]{1})))));
+        for (MuSigTradeExecutionState executionState : executionStates()) {
+            assertEquals(protocolAllowsDecision(closedWithResult, new MediationResultRejectedEvent(), executionState),
+                    progressOf(executionState).allowsMediationResultRejection(),
+                    executionState.getClass().getSimpleName());
+        }
+    }
+
+    @Test
     void theProgressAllowsCustomPayoutSigningExactlyWhenTheProtocolOfTheRoleDoes() throws Exception {
         for (MuSigTradeExecutionState executionState : executionStates()) {
             var expected = progressOf(executionState).allowsCustomPayoutSigning();
@@ -386,10 +400,16 @@ class MuSigTradeReadModelStoreTest {
     /** The answer of the decision protocol in a step in which the trader can sign. */
     private static boolean protocolAllowsDecision(MuSigMediation<? extends MuSigMediationState> mediation,
                                                   Event decision) {
+        return protocolAllowsDecision(mediation, decision, new MuSigTradeExecutionState.DepositTxConfirmed());
+    }
+
+    private static boolean protocolAllowsDecision(MuSigMediation<? extends MuSigMediationState> mediation,
+                                                  Event decision,
+                                                  MuSigTradeExecutionState executionState) {
         var executionData = mock(MuSigExecutionReadOnlyData.class);
         when(executionData.canSignCustomPayout()).thenReturn(true);
         var context = new MuSigReadOnlyContext(
-                new FlowView<>(new MuSigTradeExecutionState.DepositTxConfirmed(), executionData),
+                new FlowView<>(executionState, executionData),
                 Optional.of(MuSigMediationProtocol.readOnlyView(mediation)));
         try {
             new MuSigMyMediationDecisionProtocol().admit(context, mediation.myDecision(), decision);

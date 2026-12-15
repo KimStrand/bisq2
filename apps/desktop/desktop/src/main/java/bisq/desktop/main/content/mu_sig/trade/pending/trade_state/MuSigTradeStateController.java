@@ -283,7 +283,7 @@ public class MuSigTradeStateController implements Controller {
     public void onRejectMediationResult() {
         MuSigTradeReadModel trade = model.getTrade().get();
         if (trade != null && !model.getIsTradeCompleted().get() &&
-                model.getShowMediationResultDecisionButtons().get()) {
+                model.getMediationResultRejectionAvailable().get()) {
             MuSigPendingTTradesUtils.rejectMediationResult(trade, tradeService);
         }
     }
@@ -345,6 +345,10 @@ public class MuSigTradeStateController implements Controller {
         model.getMediationResultAcceptanceAvailable().set(canDecide &&
                 model.getProgress().get().allowsCustomPayoutSigning() &&
                 mediation.filter(Mediation::peerAllowsAcceptance).isPresent());
+        // Presentation only: the protocol refuses a rejection before the deposit transaction is published or
+        // received.
+        model.getMediationResultRejectionAvailable().set(canDecide &&
+                model.getProgress().get().allowsMediationResultRejection());
     }
 
     private Mediation.Status getMediationStatus() {

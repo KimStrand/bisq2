@@ -21,6 +21,7 @@ import bisq.common.processing.CancelScheduledInput;
 import bisq.common.processing.Command;
 import bisq.common.processing.Effect;
 import bisq.common.processing.EffectFailureRule;
+import bisq.common.processing.EffectRefusedException;
 import bisq.common.processing.HandleResult;
 import bisq.common.processing.Input;
 import bisq.common.processing.PersistableEffect;
@@ -36,6 +37,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,6 +51,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static com.google.common.base.Preconditions.checkState;
@@ -70,6 +74,9 @@ import static com.google.common.base.Preconditions.checkState;
  * and other required effects must succeed before further processing, and so must the start of a timer. Each queued
  * submission may retry pending effects; an automatic retry uses this same serial lane. No retry awaits network
  * delivery.
+ * An effect which the executor refuses for good is not retried: the lane removes it. If the lane had not attempted
+ * the effect before, the processor decides whether the refusal ends business work, and the lane saves that failure
+ * in the same checkpoint as the removal.
  * Restored lanes are constructed without starting work; the application queues resumption before new inputs.
  * Active deadlines are saved with the snapshot. A timer change is not an effect and is never pending work: the
  * timers follow the saved deadlines, in the running process and after a restart. Timer delivery transfers a
@@ -107,6 +114,8 @@ public final class ProcessingLane<S, I extends Input> {
     private Consumer<Throwable> onInitializationFailed = failure -> {
     };
     private Optional<Throwable> initializationFailureToReport = Optional.empty();
+    private Optional<PendingInitialization<S, I>> pendingInitialization = Optional.empty();
+    private Optional<Throwable> abortCause = Optional.empty();
     private Optional<RuntimeException> setupFailure = Optional.empty();
     // Tracks successful setup only for this live lane; never checkpointed.
     private boolean setupCompleted;
@@ -121,7 +130,13 @@ public final class ProcessingLane<S, I extends Input> {
 
     // Pending effects and recovery
     private final List<PersistableEffect> pendingEffects = new ArrayList<>();
+    // Effects of handlers which the lane has not attempted yet, each with the submission which produced it while
+    // that submission still waits for its result. A refusal of such an effect proves that it was not performed.
+    // Not saved: after a restart, every pending effect may have been attempted.
+    private final Map<PersistableEffect, Optional<SubmissionProgress>> unattemptedEffects = new IdentityHashMap<>();
     private final List<ProtocolLogMessage> pendingLogs = new ArrayList<>();
+    // The message of a failure which a refused effect caused; logged once, after its checkpoint is saved.
+    private Optional<String> savedRefusalFailureToLog = Optional.empty();
     // Worker-only, reset for each queued submission so raised inputs do not repeatedly retry a failed send.
     private Optional<RuntimeException> messageHandoffFailure = Optional.empty();
     private boolean recoveryEffectsPending;
@@ -207,6 +222,7 @@ public final class ProcessingLane<S, I extends Input> {
      * Includes immediately processable raised inputs, but not failures belonging to older pending inputs.
      * A registered initialization input prepares the entity if no processor exists yet. Before that, other inputs
      * are rejected; the router keeps eligible inputs until the initializer has run.
+     * An initializer with a completion condition waits for a saved checkpoint that satisfies it.
      * Initialized non-command inputs are prevalidated against saved state, then retained and checkpointed before
      * processing or retrying outgoing work. A message which, according to the saved state, can no longer be handled
      * is ignored without being saved. Save, setup and required-effect failures leave admitted work retained.
@@ -221,13 +237,12 @@ public final class ProcessingLane<S, I extends Input> {
             try {
                 processorInput = definition.processorInput(input);
             } catch (RuntimeException failure) {
-                return SubmissionResult.rejected(failure);
+                return CompletableFuture.completedFuture(SubmissionResult.<S>rejected(failure));
             }
-            if (processorInput instanceof Command) {
-                return handleCommand(processorInput);
-            }
-            return handleMessage(processorInput);
-        });
+            return CompletableFuture.completedFuture(processorInput instanceof Command
+                    ? handleCommand(processorInput)
+                    : handleMessage(processorInput));
+        }).thenCompose(Function.identity());
     }
 
     /**
@@ -299,14 +314,17 @@ public final class ProcessingLane<S, I extends Input> {
     // Initialization and recovery (worker only)
     /* --------------------------------------------------------------------- */
 
-    private SubmissionResult<S> handleBeforeInitialization(Input input) {
+    private CompletableFuture<SubmissionResult<S>> handleBeforeInitialization(Input input) {
         Optional<Supplier<Initialization<S, I>>> initializer = definition.initializerFor(input);
         if (initializer.isEmpty()) {
             // The router submits other inputs of a new entity only after its initializer has run.
-            return SubmissionResult.rejected(new IllegalStateException("Entity " + entityId + " is not initialized"));
+            return CompletableFuture.completedFuture(
+                    SubmissionResult.rejected(new IllegalStateException("Entity " + entityId + " is not initialized")));
         }
         SubmissionProgress progress = new SubmissionProgress();
-        return processSubmission(progress, () -> initialize(initializer.orElseThrow(), progress));
+        SubmissionResult<S> result = processSubmission(progress, () -> initialize(initializer.orElseThrow(), progress));
+        return pendingInitialization.map(PendingInitialization::completion)
+                .orElseGet(() -> CompletableFuture.completedFuture(result));
     }
 
     private void initialize(Supplier<Initialization<S, I>> initializer, SubmissionProgress progress) {
@@ -337,6 +355,8 @@ public final class ProcessingLane<S, I extends Input> {
         snapshot = preparedSnapshot;
         progress.applied = true;
         retainInput(initialization.firstInput(), Optional.of(progress));
+        initialization.completionCondition().ifPresent(condition ->
+                pendingInitialization = Optional.of(new PendingInitialization<>(condition, progress, new CompletableFuture<>())));
         // Publish the initial state before saving or setup so observers can report failures from either step.
         publishSnapshot();
         // Save the prepared entity and first input before setup or handlers run.
@@ -367,7 +387,7 @@ public final class ProcessingLane<S, I extends Input> {
                     pendingEffects.stream().filter(PersistableEffect::replayOnRestart).toList();
             pendingEffects.clear();
             // Re-establish ongoing work before retrying older outgoing effects.
-            retainEffects(effects);
+            retainEffects(effects, false, Optional.empty());
             pendingEffects.addAll(replayed);
             return effects;
         });
@@ -526,23 +546,34 @@ public final class ProcessingLane<S, I extends Input> {
     private void retainSnapshotAndOutput(InputAttempt<I> attempt,
                                          S nextSnapshot,
                                          ProcessingOutput<I> output) {
+        pendingInputs.remove(attempt);
+        retainSnapshotAndOutput(attempt.progress, nextSnapshot, output);
+    }
+
+    private void retainSnapshotAndOutput(Optional<SubmissionProgress> progress,
+                                         S nextSnapshot,
+                                         ProcessingOutput<I> output) {
         List<InputAttempt<I>> raised = output.raisedInputs().stream()
-                .map(input -> new InputAttempt<>(input, attempt.progress))
+                .map(input -> new InputAttempt<>(input, progress))
                 .toList();
         snapshot = Optional.of(nextSnapshot);
-        pendingInputs.remove(attempt);
         pendingInputs.addAll(0, raised);
-        retainEffects(output.effects());
+        retainEffects(output.effects(), true, progress);
         retainTimerChanges(output.timerChanges());
-        attempt.progress.ifPresent(progress -> progress.applied = true);
+        progress.ifPresent(owner -> owner.applied = true);
         // An applied result may change data or processing history without changing the named business state.
         revision++;
     }
 
-    private void retainEffects(List<Effect> effects) {
+    private void retainEffects(List<Effect> effects, boolean fromHandler, Optional<SubmissionProgress> producer) {
         for (Effect effect : effects) {
             switch (effect) {
-                case PersistableEffect persistable -> pendingEffects.add(persistable);
+                case PersistableEffect persistable -> {
+                    pendingEffects.add(persistable);
+                    if (fromHandler) {
+                        unattemptedEffects.put(persistable, producer);
+                    }
+                }
                 case ProtocolLogMessage entry -> pendingLogs.add(entry);
             }
         }
@@ -578,7 +609,7 @@ public final class ProcessingLane<S, I extends Input> {
     private SubmissionResult<S> processSubmission(SubmissionProgress progress, Runnable action) {
         try {
             action.run();
-            ProcessingSummary<S> processingSummary = processingSummary(progress);
+            ProcessingSummary<S> processingSummary = processingSummary(progress, snapshot);
             if (messageHandoffFailure.isPresent()) {
                 return new SubmissionResult.Pending<>(processingSummary,
                         CoordinationPhase.OUTGOING_WORK,
@@ -587,16 +618,24 @@ public final class ProcessingLane<S, I extends Input> {
             return new SubmissionResult.Completed<>(processingSummary);
         } catch (CoordinationFailure failure) {
             retryRequired = true;
-            return new SubmissionResult.Pending<>(processingSummary(progress), failure.phase, failure.failure);
+            return new SubmissionResult.Pending<>(processingSummary(progress, snapshot), failure.phase, failure.failure);
         } finally {
-            // The result is a point-in-time value. Retained work must not keep its caller's progress alive.
-            pendingInputs.stream()
-                    .filter(attempt -> attempt.progress.filter(owner -> owner == progress).isPresent())
-                    .forEach(attempt -> attempt.progress = Optional.empty());
+            // Only a waiting initializer needs to collect the outcome of retained work in a later turn.
+            if (pendingInitialization.filter(initialization -> initialization.progress() == progress).isEmpty()) {
+                forgetProgress(progress);
+            }
         }
     }
 
-    private ProcessingSummary<S> processingSummary(SubmissionProgress progress) {
+    private void forgetProgress(SubmissionProgress progress) {
+        unattemptedEffects.replaceAll((effect, producer) ->
+                producer.filter(owner -> owner == progress).isPresent() ? Optional.empty() : producer);
+        pendingInputs.stream()
+                .filter(attempt -> attempt.progress.filter(owner -> owner == progress).isPresent())
+                .forEach(attempt -> attempt.progress = Optional.empty());
+    }
+
+    private ProcessingSummary<S> processingSummary(SubmissionProgress progress, Optional<S> reportedSnapshot) {
         boolean retained = pendingInputs.stream()
                 .anyMatch(attempt -> attempt.progress.filter(owner -> owner == progress).isPresent());
         if (progress.failure.isPresent()) {
@@ -604,15 +643,32 @@ public final class ProcessingLane<S, I extends Input> {
             if (!progress.applied && !retained) {
                 return new ProcessingSummary.Rejected<>(failure);
             }
-            return new ProcessingSummary.Failed<>(snapshot.orElseThrow(), failure);
+            return new ProcessingSummary.Failed<>(reportedSnapshot.orElseThrow(), failure);
         }
         if (retained) {
-            return new ProcessingSummary.Deferred<>(snapshot.orElseThrow());
+            return new ProcessingSummary.Deferred<>(reportedSnapshot.orElseThrow());
         }
         if (progress.applied) {
-            return new ProcessingSummary.Applied<>(snapshot.orElseThrow());
+            return new ProcessingSummary.Applied<>(reportedSnapshot.orElseThrow());
         }
-        return new ProcessingSummary.Ignored<>(snapshot.orElseThrow());
+        return new ProcessingSummary.Ignored<>(reportedSnapshot.orElseThrow());
+    }
+
+    private void completePendingInitialization() {
+        pendingInitialization.ifPresent(initialization -> {
+            try {
+                var checkpoint = savedCheckpoint.filter(initialization.completionCondition());
+                if (checkpoint.isEmpty()) {
+                    return;
+                }
+                var result = processingSummary(initialization.progress(), checkpoint.map(Checkpoint::snapshot));
+                initialization.completion().complete(new SubmissionResult.Completed<>(result));
+            } catch (RuntimeException | Error failure) {
+                initialization.completion().completeExceptionally(failure);
+            }
+            pendingInitialization = Optional.empty();
+            forgetProgress(initialization.progress());
+        });
     }
 
     private Optional<RuntimeException> appendFailure(Optional<RuntimeException> previous, RuntimeException failure) {
@@ -700,6 +756,8 @@ public final class ProcessingLane<S, I extends Input> {
         }
         savedCheckpoint = Optional.of(checkpoint);
         persistenceFailure = Optional.empty();
+        savedRefusalFailureToLog.ifPresent(message -> log.info("{}: {}", message, entityId));
+        savedRefusalFailureToLog = Optional.empty();
     }
 
 
@@ -710,11 +768,20 @@ public final class ProcessingLane<S, I extends Input> {
     /**
      * Lets the timers follow the saved deadlines, executes the pending effects and writes the logs.
      * Called only after the snapshot, the pending effects and the deadlines have been saved successfully.
+     * A refused effect can end business work in the middle of a pass. The lane then saves that failure before it
+     * applies the timer changes of the failure, executes its effects and writes its logs, as after a handler.
      */
     private void processOutgoingWork() {
+        boolean failureIsUnsaved = false;
         try {
-            applyTimerChanges();
-            executePendingEffects();
+            do {
+                if (failureIsUnsaved) {
+                    saveCheckpoint();
+                    failureIsUnsaved = false;
+                }
+                applyTimerChanges();
+                failureIsUnsaved = executePendingEffects();
+            } while (failureIsUnsaved);
         } catch (CoordinationFailure failure) {
             messageHandoffFailure.filter(cause -> cause != failure.failure).ifPresent(failure.failure::addSuppressed);
             throw failure;
@@ -722,22 +789,33 @@ public final class ProcessingLane<S, I extends Input> {
             messageHandoffFailure.filter(cause -> cause != failure).ifPresent(failure::addSuppressed);
             throw new CoordinationFailure(CoordinationPhase.OUTGOING_WORK, failure);
         } finally {
-            processLogs();
+            // The logs of an unsaved failure wait for its save, which a later turn retries.
+            if (!failureIsUnsaved) {
+                processLogs();
+            }
         }
     }
 
-    private void executePendingEffects() {
+    // Returns true if a refused effect has ended business work. That failure is not saved yet, and the remaining
+    // effects of this pass are not attempted.
+    private boolean executePendingEffects() {
         for (PersistableEffect effect : List.copyOf(pendingEffects)) {
             EffectFailureRule failureRule = effect.failureRule();
             if (failureRule == EffectFailureRule.HANDOFF && messageHandoffFailure.isPresent()) {
                 // Keep all later messages behind the failed handoff, including messages from other flows.
                 continue;
             }
+            boolean firstAttempt = unattemptedEffects.containsKey(effect);
+            Optional<SubmissionProgress> producer = firstAttempt ? unattemptedEffects.remove(effect) : Optional.empty();
             try {
                 processEffect(effect);
             } catch (CoordinationFailure failure) {
                 // Even after a successful handoff, its removal must be saved before anything else runs.
                 throw failure;
+            } catch (EffectRefusedException refusal) {
+                if (handleRefusedEffect(effect, refusal, firstAttempt, producer)) {
+                    return true;
+                }
             } catch (RuntimeException failure) {
                 switch (failureRule) {
                     case BARRIER -> throw failure;
@@ -754,6 +832,43 @@ public final class ProcessingLane<S, I extends Input> {
                 }
             }
         }
+        return false;
+    }
+
+    /**
+     * Removes a refused effect and returns true if the refusal has ended business work. On a first attempt the
+     * effect was certainly not performed, so the processor decides that. The caller saves the failure and the
+     * removal in one checkpoint, before the timer changes, effects and logs of the failure. If that save fails, both
+     * stay in memory: a retry repeats only the save, not the effect or the decision. The failure goes to the
+     * submission which produced the effect, if that submission still waits for its result. The lane drops the logs
+     * of the step and logs the message of the failure once, after the save has succeeded.
+     * A restored effect, or one whose earlier attempt failed, may already have been performed and is only removed.
+     */
+    private boolean handleRefusedEffect(PersistableEffect effect,
+                                        EffectRefusedException refusal,
+                                        boolean firstAttempt,
+                                        Optional<SubmissionProgress> progress) {
+        pendingEffects.remove(effect);
+        Optional<HandleResult.Failed<S, I>> failed = !firstAttempt ? Optional.empty() : callProcessor(() -> {
+            Optional<HandleResult.Failed<S, I>> result =
+                    processor.orElseThrow().handleRefusedEffect(snapshot.orElseThrow(), effect, refusal);
+            result.ifPresent(failure -> {
+                // The logs which wait were prepared together with the refused effect and announce its work.
+                pendingLogs.clear();
+                retainSnapshotAndOutput(progress, failure.nextSnapshot(), failure.output());
+            });
+            return result;
+        });
+        if (failed.isEmpty()) {
+            // The executor knows the reason of the refusal and decides what it logs about it.
+            log.warn("Refused effect {} dropped for entity {}", effect.getClass().getSimpleName(), entityId);
+            saveCheckpoint();
+            return false;
+        }
+        RuntimeException cause = failed.get().cause();
+        progress.ifPresent(owner -> owner.failure = appendFailure(owner.failure, cause));
+        savedRefusalFailureToLog = Optional.of(String.valueOf(cause.getMessage()));
+        return true;
     }
 
     private void processEffect(PersistableEffect effect) {
@@ -808,8 +923,8 @@ public final class ProcessingLane<S, I extends Input> {
         return completion;
     }
 
-    // The only place where a task that ran completes its future: publish the snapshot, complete the future, and only
-    // then update the retry schedule. A scheduling failure closes the lane but cannot replace the final result.
+    // Publish the snapshot before completing any submission. Update the retry schedule after delivering results,
+    // so a scheduling failure cannot replace a result that is ready.
     private <T> void runSubmission(Supplier<T> action, CompletableFuture<T> completion) {
         try {
             Optional<T> result = Optional.empty();
@@ -826,6 +941,7 @@ public final class ProcessingLane<S, I extends Input> {
                 failure = Optional.of(error);
             }
             publishSnapshot();
+            completePendingInitialization();
             if (failure.isPresent()) {
                 completion.completeExceptionally(failure.get());
             } else {
@@ -882,6 +998,9 @@ public final class ProcessingLane<S, I extends Input> {
     /* --------------------------------------------------------------------- */
 
     private void handleQueueAbort(Throwable failure) {
+        if (pendingInitialization.isPresent()) {
+            abortCause = Optional.of(failure);
+        }
         Optional<Throwable> initializationFailure = initializationFailureToReport;
         initializationFailureToReport = Optional.empty();
         try {
@@ -894,6 +1013,13 @@ public final class ProcessingLane<S, I extends Input> {
     }
 
     private void finishShutdown() {
+        pendingInitialization.ifPresent(initialization -> {
+            pendingInitialization = Optional.empty();
+            forgetProgress(initialization.progress());
+            initialization.completion().completeExceptionally(abortCause.orElseGet(() ->
+                    new RejectedExecutionException("Lane " + entityId + " stopped during initialization")));
+        });
+        abortCause = Optional.empty();
         try {
             cancelRetry();
         } finally {
@@ -909,6 +1035,11 @@ public final class ProcessingLane<S, I extends Input> {
     private static final class SubmissionProgress {
         private boolean applied;
         private Optional<RuntimeException> failure = Optional.empty();
+    }
+
+    private record PendingInitialization<S, I>(Predicate<Checkpoint<S, I>> completionCondition,
+                                               SubmissionProgress progress,
+                                               CompletableFuture<SubmissionResult<S>> completion) {
     }
 
     private static final class CoordinationFailure extends RuntimeException {

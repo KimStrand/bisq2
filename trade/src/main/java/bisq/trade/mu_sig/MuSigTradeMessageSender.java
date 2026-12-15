@@ -17,6 +17,7 @@
 
 package bisq.trade.mu_sig;
 
+import bisq.common.processing.EffectRefusedException;
 import bisq.common.util.StringUtils;
 import bisq.identity.Identity;
 import bisq.network.NetworkService;
@@ -46,9 +47,12 @@ final class MuSigTradeMessageSender {
                           EnvelopePayloadMessage message,
                           Identity sendingIdentity,
                           NetworkId receiver) {
-        // Do not catch an immediate exception: the lane keeps this exact message pending.
-        // Observe the returned future without waiting. A ban uses V1's failed-future path below.
-        sendWithTraderChecks(message, sendingIdentity, receiver)
+        // Like V1's TradeMessageSender, a ban stops the message before the network is called. The refusal is
+        // final: the lane does not retry the message, and the protocol decides what follows.
+        checkTradersNotBanned(message, receiver);
+        // Do not catch another immediate exception: the lane keeps this exact message pending.
+        // Observe the returned future without waiting.
+        sendDirect(message, sendingIdentity, receiver)
                 .whenComplete((result, failure) -> {
                     String sanitizedTradeId = StringUtils.sanitizeForLog(tradeId);
                     if (failure != null) {
@@ -73,18 +77,22 @@ final class MuSigTradeMessageSender {
         return networkService.confidentialSend(message, receiver, sendingIdentity.getNetworkIdWithKeyPair());
     }
 
-    private CompletableFuture<SendMessageResult> sendWithTraderChecks(EnvelopePayloadMessage message,
-                                                                      Identity sendingIdentity,
-                                                                      NetworkId receiver) {
+    private void checkTradersNotBanned(EnvelopePayloadMessage message, NetworkId receiver) {
         if (message instanceof MuSigTradeMessage tradeMessage) {
-            // Match V1's TradeMessageSender: a ban returns a failed future, without calling the network.
             if (bannedUserService.isUserProfileBanned(tradeMessage.getSender())) {
-                return CompletableFuture.failedFuture(new UserProfileBannedException(tradeMessage.getSender().getId()));
+                throw refusal(tradeMessage, tradeMessage.getSender());
             }
             if (bannedUserService.isUserProfileBanned(receiver)) {
-                return CompletableFuture.failedFuture(new UserProfileBannedException(receiver.getId()));
+                throw refusal(tradeMessage, receiver);
             }
         }
-        return sendDirect(message, sendingIdentity, receiver);
+    }
+
+    // A banned user is not told about the ban, so the profile appears only at debug level. This is the only log
+    // line which names it: the sender also sees bans on retries which leave the trade open.
+    private static EffectRefusedException refusal(MuSigTradeMessage message, NetworkId bannedProfile) {
+        log.debug("{} is not sent because profile {} is banned",
+                message.getClass().getSimpleName(), bannedProfile.getId());
+        return new EffectRefusedException("The trade message is not sent", new UserProfileBannedException(bannedProfile.getId()));
     }
 }

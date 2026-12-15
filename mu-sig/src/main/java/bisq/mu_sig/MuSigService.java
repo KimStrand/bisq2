@@ -116,6 +116,8 @@ public class MuSigService extends LifecycleService {
     private final MuSigTradeService muSigTradeService;
     private final Clock clock;
     private Pin muSigActivatedPin;
+    // The activation or deactivation which this service started last. Guarded by this.
+    private CompletableFuture<Boolean> lastTransition = CompletableFuture.completedFuture(true);
 
     public MuSigService(PersistenceService persistenceService,
                         SecurityService securityService,
@@ -197,11 +199,13 @@ public class MuSigService extends LifecycleService {
         log.info("initialize");
         muSigActivatedPin = settingsService.getMuSigActivated().addObserver(activated -> {
             muSigActivated.set(DevMode.isDevMode() && activated);
-            if (muSigActivated.get()) {
-                activate();
-            } else {
-                if (getState() == State.ACTIVATED || getState() == State.ACTIVATING_FAILED) {
-                    deactivate();
+            // The shutdown waits for this transition. It reads it under the same lock, so it cannot miss one which
+            // has started.
+            synchronized (this) {
+                if (muSigActivated.get()) {
+                    lastTransition = activate();
+                } else if (getState() == State.ACTIVATED || getState() == State.ACTIVATING_FAILED) {
+                    lastTransition = deactivate();
                 }
             }
         });
@@ -210,17 +214,33 @@ public class MuSigService extends LifecycleService {
 
     public CompletableFuture<Boolean> shutdown() {
         log.info("shutdown");
-        CompletableFuture<Boolean> deactivation = CompletableFuture.completedFuture(true);
         if (muSigActivatedPin != null) {
-            if (getState() == State.ACTIVATED || getState() == State.ACTIVATING_FAILED) {
-                // The application shuts down persistence and the network after this service. So it waits until the
-                // trade service has finished its accepted work and saved it, at most for the deactivation timeout.
-                deactivation = deactivate();
-            }
             muSigActivatedPin.unbind();
             muSigActivatedPin = null;
         }
-        return deactivation;
+        // The application shuts down persistence and the network after this service. So it waits until the
+        // trade service has finished its accepted work and saved it, at most for the deactivation timeout. This
+        // includes an activation or a deactivation which the settings started and which still runs.
+        return deactivateAfterRunningTransition();
+    }
+
+    private synchronized CompletableFuture<Boolean> deactivateAfterRunningTransition() {
+        return lastTransition
+                .handle((result, throwable) -> null)
+                .thenCompose(ignored -> deactivateIfActive());
+    }
+
+    private synchronized CompletableFuture<Boolean> deactivateIfActive() {
+        State settled = getState();
+        if (settled == State.ACTIVATED || settled == State.ACTIVATING_FAILED) {
+            lastTransition = deactivate();
+            return lastTransition;
+        }
+        if (settled == State.DEACTIVATING) {
+            // Another shutdown caller which waited for the same transition has started the deactivation.
+            return lastTransition;
+        }
+        return CompletableFuture.completedFuture(settled == State.DEACTIVATED);
     }
 
     /* --------------------------------------------------------------------- */
@@ -229,10 +249,13 @@ public class MuSigService extends LifecycleService {
 
     @Override
     protected CompletableFuture<Boolean> doActivate() {
-        return CompletableFutureUtils.allOf(logOnFailure(offerService.initializeMuSigOfferService()),
-                        logOnFailure(tradeService.initializeMuSigTradeService())
-                )
-                .thenApply(list -> list.stream().allMatch(result -> result));
+        // The offer service publishes the user's offers when it starts, and again every hour. The trade service
+        // answers the take offer requests for these offers. So the offer service starts only after the trade
+        // service has started.
+        return logOnFailure(tradeService.initializeMuSigTradeService())
+                .thenCompose(tradeServiceStarted -> Boolean.TRUE.equals(tradeServiceStarted)
+                        ? logOnFailure(offerService.initializeMuSigOfferService())
+                        : CompletableFuture.completedFuture(false));
     }
 
     @Override
@@ -294,13 +317,9 @@ public class MuSigService extends LifecycleService {
     }
 
     /**
-     * Completes with the read model of the trade after the initial save, the chat setup and the first local
-     * protocol step.
-     * A trade restriction which arrives during that time pauses the first step: the future still completes, the
-     * trade stays in its initial state, and the step runs when the restriction ends.
-     * Does not wait for a peer response. Validation and preparation failures complete the future exceptionally;
-     * required setup failures also appear in the read model's preparationError until setup succeeds.
-     * Use the observables of the read model for state changes.
+     * Completes with the trade's read model after the first request is handed to the network and the handoff is
+     * saved. The future stays open while a retry or a trading restriction delays that step. A rejection or a
+     * saved failure completes it exceptionally. Use the read model's observables for later changes and peer replies.
      * Cancelling the returned future does not cancel accepted preparation or startup work.
      */
     public CompletableFuture<MuSigTradeReadModel> takeOffer(TakeOffer takeOffer) {
@@ -349,6 +368,10 @@ public class MuSigService extends LifecycleService {
                             return;
                         }
                         Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
+                        if (cause instanceof UserProfileBannedException) {
+                            // The trade lane has logged the rejected take after it saved the rejection.
+                            return;
+                        }
                         if (cause instanceof TradeRestrictedException ||
                                 cause instanceof MuSigProtocolException protocolException &&
                                         protocolException.getCategory() == MuSigFailureCategory.INPUT_REJECTED) {
@@ -395,21 +418,5 @@ public class MuSigService extends LifecycleService {
     public boolean isAccountDataBanned(AccountPayload<?> accountPayload) {
         // TODO: Implement account data validation logic to check against banned payment information
         return false;
-    }
-
-    //todo
-    private void validateUserProfile(MuSigOffer muSigOffer) {
-        Optional<Identity> activeIdentity = identityService.findActiveIdentity(muSigOffer.getMakerNetworkId());
-        if (activeIdentity.isEmpty()) {
-            throw new RuntimeException("No identity found for networkNodeId used in the muSigOffer");
-        }
-
-        String profileId = activeIdentity.get().getId();
-        if (bannedUserService.isRateLimitExceeding(profileId)) {
-            throw new RuntimeException("Rate limit was exceeding");
-        }
-        if (bannedUserService.isUserProfileBanned(profileId)) {
-            throw new RuntimeException("User profile is banned");
-        }
     }
 }

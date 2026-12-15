@@ -17,19 +17,31 @@
 
 package bisq.common.processing.lane;
 
+import java.util.Optional;
+import java.util.function.Predicate;
+
 import static java.util.Objects.requireNonNull;
 
 /**
  * Successful preparation of an entity, with its required first input to consider before buffered inputs.
  * The owner checkpoints the snapshot and pending first input before processing it under the normal handling rules.
  * The lane definition's factory constructs the processor from the snapshot. This is not a persistence record.
+ * A completion condition keeps the initializer's submission open across retries. The condition examines a saved
+ * checkpoint and must account for the first input and any work it produces that is required for completion.
  *
  * @param <S> complete initial processor snapshot, including any processing history
  * @param <I> incoming or raised input accepted by the processor
  */
-public record Initialization<S, I>(S snapshot, I firstInput) {
+public record Initialization<S, I>(S snapshot,
+                                   I firstInput,
+                                   Optional<Predicate<Checkpoint<S, I>>> completionCondition) {
+    public Initialization(S snapshot, I firstInput) {
+        this(snapshot, firstInput, Optional.empty());
+    }
+
     public Initialization {
         requireNonNull(snapshot, "snapshot");
         requireNonNull(firstInput, "firstInput");
+        requireNonNull(completionCondition, "completionCondition");
     }
 }

@@ -20,7 +20,12 @@ package bisq.trade.mu_sig.protocol.execution.seller_as_taker;
 import bisq.common.data.ByteArray;
 import bisq.common.observable.map.HashMapObserver;
 import bisq.common.processing.Effect;
+import bisq.common.processing.EffectRefusedException;
+import bisq.common.processing.PersistableEffect;
+import bisq.common.processing.Processor;
 import bisq.common.processing.SendMessage;
+import bisq.common.statemachine.Event;
+import bisq.common.statemachine.StateMachineSnapshot;
 import bisq.common.util.ExceptionUtil;
 import bisq.i18n.Res;
 import bisq.network.SendMessageResult;
@@ -29,6 +34,7 @@ import bisq.offer.Direction;
 import bisq.persistence.Persistence;
 import bisq.support.mediation.mu_sig.MuSigMediationOpenedMessage;
 import bisq.trade.TradeRole;
+import bisq.trade.exceptions.TradeProtocolFailure;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
 import bisq.trade.mu_sig.messages.network.CooperativeClosureMessage_G;
 import bisq.trade.mu_sig.messages.network.PaymentReceivedMessage_F;
@@ -36,10 +42,14 @@ import bisq.trade.mu_sig.messages.network.SendAccountPayloadAndDepositTxMessage;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.messages.network.SetupTradeMessage_C;
 import bisq.trade.mu_sig.MuSigTradeReadModel;
+import bisq.trade.mu_sig.MuSigTradeRecord;
 import bisq.trade.mu_sig.MuSigTradeService;
 import bisq.trade.mu_sig.protocol.MuSigFailureCategory;
+import bisq.trade.mu_sig.protocol.MuSigProtocol.Flow;
 import bisq.trade.mu_sig.protocol.MuSigProtocolException;
 import bisq.trade.mu_sig.protocol.MuSigTrade;
+import bisq.trade.mu_sig.protocol.MuSigTradeProcessor;
+import bisq.trade.mu_sig.protocol.MuSigTradeState;
 import bisq.trade.mu_sig.protocol.events.blockchain.DepositTxConfirmedEvent;
 import bisq.trade.mu_sig.protocol.execution.MuSigTradeExecutionState.AccountPayloadReceived;
 import bisq.trade.mu_sig.protocol.execution.MuSigTradeExecutionState.DepositTxConfirmed;
@@ -58,6 +68,7 @@ import bisq.trade.protobuf.PubKeySharesRequest;
 import bisq.trade.protobuf.PubKeySharesResponse;
 import bisq.trade.protobuf.SubscribeTxConfirmationStatusRequest;
 import bisq.trade.protobuf.TxConfirmationStatus;
+import bisq.user.banned.UserProfileBannedException;
 import bisq.user.profile.UserProfile;
 import io.grpc.Context;
 import io.grpc.stub.StreamObserver;
@@ -66,6 +77,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Optional;
@@ -78,17 +90,20 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.executionState;
+import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.restoreTrade;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.runNextRetry;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.savedRecord;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.serviceWithCapturedTimers;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.serviceWithClock;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.submitMessage;
+import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.takeNextRetry;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.whenExecutionState;
-import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.whenValue;
 import static bisq.trade.mu_sig.MuSigTradeServiceTestSupport.whenReadModel;
 import static bisq.trade.mu_sig.MuSigTradeTestFactory.initializeTrade;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -238,19 +253,19 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         var preparation = initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload));
-        var thrown = assertThrows(ExecutionException.class, () -> await(preparation));
-        assertSame(failure, ExceptionUtil.getRootCause(thrown));
+        var retry = takeNextRetry(retries);
+        assertFalse(preparation.isDone());
         var readModel = service.getTradeReadModel(TRADE_ID);
         assertEquals(Optional.of("Chat write failed"), readModel.getPreparationError());
         assertTrue(readModel.getPersistenceError().isEmpty());
         assertInstanceOf(Init.class, executionState(service, TRADE_ID));
         verify(blockingStub(), never()).initTrade(any());
 
-        runNextRetry(retries);
-        await(whenValue(readModel.preparationErrorObservable(), Optional::isEmpty));
-        await(whenExecutionState(service, TRADE_ID, TradeInitialized.class));
+        var errorAtHandoff = preparation.thenApply(ignored -> readModel.getPreparationError());
+        retry.run();
+        assertEquals(Optional.empty(), await(errorAtHandoff));
+        assertEquals(TRADE_ID, await(preparation).getId());
 
-        assertTrue(readModel.getPreparationError().isEmpty());
         assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
         verify(blockingStub(), times(1)).initTrade(any());
     }
@@ -264,18 +279,18 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         var preparation = initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload));
-        var thrown = assertThrows(ExecutionException.class, () -> await(preparation));
-        assertSame(failure, ExceptionUtil.getRootCause(thrown));
+        var retry = takeNextRetry(retries);
+        assertFalse(preparation.isDone());
         var readModel = service.getTradeReadModel(TRADE_ID);
         assertEquals(Optional.of("Trade write failed"), readModel.getPersistenceError());
         assertTrue(readModel.getPreparationError().isEmpty());
         verify(blockingStub(), never()).initTrade(any());
 
-        runNextRetry(retries);
-        await(whenValue(readModel.persistenceErrorObservable(), Optional::isEmpty));
-        await(whenExecutionState(service, TRADE_ID, TradeInitialized.class));
+        var errorAtHandoff = preparation.thenApply(ignored -> readModel.getPersistenceError());
+        retry.run();
+        assertEquals(Optional.empty(), await(errorAtHandoff));
+        assertEquals(TRADE_ID, await(preparation).getId());
 
-        assertTrue(readModel.getPersistenceError().isEmpty());
         assertTrue(readModel.getPreparationError().isEmpty());
         assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
     }
@@ -288,13 +303,303 @@ class MuSigTradeServiceTest extends MuSigSellerAsTakerFixture {
         };
 
         var preparation = initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload));
-        var thrown = assertThrows(ExecutionException.class, () -> await(preparation));
-        assertSame(failure, ExceptionUtil.getRootCause(thrown));
+        var retry = takeNextRetry(retries);
+        assertFalse(preparation.isDone());
         var readModel = service.getTradeReadModel(TRADE_ID);
         assertInstanceOf(TradeInitialized.class, executionState(service, TRADE_ID));
         assertTrue(readModel.getPreparationError().isEmpty());
         assertTrue(readModel.getPersistenceError().isEmpty());
-        assertEquals(1, savedRecord(service, TRADE_ID).pendingEffects().size());
+        var pendingMessage = savedRecord(service, TRADE_ID).pendingEffects().getFirst();
+
+        onEffect = (tradeId, effect) -> {};
+        retry.run();
+        assertEquals(TRADE_ID, await(preparation).getId());
+        assertEquals(List.of(pendingMessage, pendingMessage), List.copyOf(serviceEffects));
+        verify(blockingStub(), times(1)).initTrade(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFailedSaveAfterTheHandlerKeepsTheOriginalTakeWaiting(boolean afterHandoff) throws Exception {
+        var failNextSave = new AtomicBoolean();
+        when(blockingStub().initTrade(any())).thenAnswer(invocation -> {
+            failNextSave.set(!afterHandoff);
+            return PubKeySharesResponse.getDefaultInstance();
+        });
+        if (afterHandoff) {
+            onEffect = (tradeId, effect) -> failNextSave.set(true);
+        }
+        Persistence<?> persistence = service.getPersistence();
+        when(persistence.persistAsync(any())).thenAnswer(invocation -> failNextSave.getAndSet(false)
+                ? CompletableFuture.failedFuture(new IllegalStateException("Trade write failed"))
+                : CompletableFuture.completedFuture(null));
+
+        var preparation = initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        var retry = takeNextRetry(retries);
+        assertFalse(preparation.isDone());
+        assertEquals(afterHandoff ? 1 : 0, serviceEffects.size());
+
+        retry.run();
+        assertEquals(TRADE_ID, await(preparation).getId());
+        assertEquals(1, serviceEffects.size());
+        var send = assertInstanceOf(SendMessage.class, serviceEffects.element());
+        var request = assertInstanceOf(SetupTradeMessage_A.class, send.message());
+        assertEquals(TRADE_ID, request.getTradeId());
+        assertTrue(savedRecord(service, TRADE_ID).pendingEffects().isEmpty());
+        verify(blockingStub(), times(1)).initTrade(any());
+    }
+
+    @Test
+    void aFailedFirstStepIsReportedOnlyAfterItsFailureIsSaved() throws Exception {
+        var failNextSave = new AtomicBoolean(true);
+        var backendFailure = new IllegalStateException("Backend unavailable");
+        when(blockingStub().initTrade(any())).thenAnswer(invocation -> {
+            failNextSave.set(true);
+            throw backendFailure;
+        });
+        Persistence<?> persistence = service.getPersistence();
+        when(persistence.persistAsync(any())).thenAnswer(invocation -> failNextSave.getAndSet(false)
+                ? CompletableFuture.failedFuture(new IllegalStateException("Trade write failed"))
+                : CompletableFuture.completedFuture(null));
+
+        var preparation = service.initializeTrade(initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        // Retry the initial save first. The handler then runs and the write of its failure also fails.
+        runNextRetry(retries);
+        var retry = takeNextRetry(retries);
+        assertFalse(preparation.isDone());
+        assertInstanceOf(Init.class, executionState(service, TRADE_ID));
+        assertTrue(service.getTradeReadModel(TRADE_ID).getMyFailure().isPresent());
+
+        retry.run();
+        var thrown = assertThrows(ExecutionException.class, () -> await(preparation));
+        assertInstanceOf(MuSigProtocolException.class, thrown.getCause());
+        assertSame(backendFailure, ExceptionUtil.getRootCause(thrown));
+        assertInstanceOf(Failed.class, executionState(service, TRADE_ID));
+        verify(blockingStub(), times(1)).initTrade(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBanOnTheFirstSendAttemptEndsTheTake(boolean rejectionWriteFails) throws Exception {
+        var banned = new AtomicBoolean();
+        var bans = services.getUserService().getBannedUserService();
+        when(bans.isUserProfileBanned(peerNetworkId)).thenAnswer(invocation -> banned.get());
+        // Write 1 saves the new trade, write 2 the prepared request, write 3 the rejection.
+        var writes = new AtomicInteger();
+        Persistence<?> persistence = service.getPersistence();
+        when(persistence.persistAsync(any())).thenAnswer(invocation -> {
+            int write = writes.incrementAndGet();
+            if (write == 2) {
+                // The maker gets banned while the prepared request is written.
+                banned.set(true);
+            }
+            return write == 3 && rejectionWriteFails
+                    ? CompletableFuture.failedFuture(new IllegalStateException("Trade write failed"))
+                    : CompletableFuture.completedFuture(null);
+        });
+
+        var preparation = service.initializeTrade(initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        if (rejectionWriteFails) {
+            var retry = takeNextRetry(retries);
+            // The confirmation waits for the write: the saved trade still has the request.
+            assertFalse(preparation.isDone());
+            var unsaved = savedRecord(service, TRADE_ID);
+            assertInstanceOf(TradeInitialized.class, unsaved.trade().getExecution().state());
+            assertEquals(1, unsaved.pendingEffects().size());
+            // Lifting the ban does not reopen the take: the retry repeats only the write.
+            banned.set(false);
+            retry.run();
+        }
+
+        var thrown = assertThrows(ExecutionException.class, () -> await(preparation));
+        var ban = assertInstanceOf(UserProfileBannedException.class, thrown.getCause());
+        assertEquals(peerNetworkId.getId(), ban.getUserProfileId());
+        var saved = savedRecord(service, TRADE_ID);
+        assertInstanceOf(MuSigTradeState.Failed.class, saved.trade().getState());
+        assertInstanceOf(Failed.class, saved.trade().getExecution().state());
+        assertTrue(saved.pendingEffects().isEmpty());
+        assertEquals(1, service.getTradeReadModels().size());
+        // Nothing reaches the maker: no request, no error report and no shared chat message.
+        assertTrue(serviceEffects.isEmpty());
+        assertTrue(serviceLogs.isEmpty());
+        assertTrue(retries.isEmpty());
+        verify(blockingStub(), times(1)).initTrade(any());
+        // The saved failure is neutral, so a banned taker is not told about the ban.
+        var myFailure = service.getTradeReadModel(TRADE_ID).getMyFailure().orElseThrow();
+        assertEquals(TradeProtocolFailure.OFFER_NOT_AVAILABLE, myFailure.tradeProtocolFailure());
+        assertEquals("The offer is not available", myFailure.errorMessage());
+        assertEquals("", myFailure.errorStackTrace());
+    }
+
+    // Records a known gap ("New trade initialization" in docs/specifications/trade/mu-sig/input-processing.md):
+    // after an ordinary send error the next attempt is a retry, and a ban on a retry only removes the request. Bisq
+    // does not tell where the error occurred.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBanOnARetryOnlyRemovesTheRequest(boolean networkCallThrows) throws Exception {
+        var bans = services.getUserService().getBannedUserService();
+        if (networkCallThrows) {
+            onEffect = (tradeId, effect) -> {
+                throw new IllegalStateException("Send failed");
+            };
+        } else {
+            // The local profile check throws before the network call, then finds the ban on the retry.
+            when(bans.isUserProfileBanned(peerNetworkId))
+                    .thenThrow(new IllegalStateException("Lookup failed"))
+                    .thenReturn(true);
+        }
+        var preparation = initializeTrade(service, initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        var retry = takeNextRetry(retries);
+        assertFalse(preparation.isDone());
+        if (networkCallThrows) {
+            when(bans.isUserProfileBanned(peerNetworkId)).thenReturn(true);
+        }
+
+        retry.run();
+
+        assertEquals(TRADE_ID, await(preparation).getId());
+        var saved = savedRecord(service, TRADE_ID);
+        assertInstanceOf(MuSigTradeState.Active.class, saved.trade().getState());
+        assertInstanceOf(TradeInitialized.class, saved.trade().getExecution().state());
+        assertTrue(saved.pendingEffects().isEmpty());
+        // Network calls of the trade lane for the request, across both attempts.
+        assertEquals(networkCallThrows ? 1 : 0, serviceEffects.size());
+        // The take step's shared chat messages were posted after the first attempt, although no request went out.
+        assertEquals(2, serviceLogs.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBanOnARestoredRequestOnlyRemovesTheRequest(boolean makerReplyIsSaved) throws Exception {
+        var queued = recordWithQueuedRequest();
+        var restoredRecord = makerReplyIsSaved
+                ? new MuSigTradeRecord(queued.trade(), queued.processedEventTypes(), List.of(setupMessage()),
+                queued.scheduledEvents(), queued.pendingEffects())
+                : queued;
+        when(services.getUserService().getBannedUserService().isUserProfileBanned(peerNetworkId)).thenReturn(true);
+
+        var restoredService = serviceWithClock(services, grpcClient, serviceClock);
+        try {
+            var restored = await(restoreTrade(restoredService, restoredRecord));
+            assertInstanceOf(MuSigTradeState.Active.class, restored.getState());
+            // A saved maker reply is still applied, as today.
+            Class<? extends MuSigTradeExecutionState> expectedState = makerReplyIsSaved
+                    ? NonceSharesAndPartialSignaturesCreated.class
+                    : TradeInitialized.class;
+            assertInstanceOf(expectedState, restored.getExecution().state());
+            assertTrue(savedRecord(restoredService, TRADE_ID).pendingEffects().isEmpty());
+            // No handoff by the trade lane.
+            assertTrue(serviceEffects.isEmpty());
+        } finally {
+            await(restoredService.shutdown());
+        }
+    }
+
+    @Test
+    void aRestoredRequestIsSentWhenNoBanBlocksIt() throws Exception {
+        // As after a crash before a rejection was saved: the request is still on disk, and the ban has lifted.
+        var queued = recordWithQueuedRequest();
+
+        var restoredService = serviceWithClock(services, grpcClient, serviceClock);
+        try {
+            var restored = await(restoreTrade(restoredService, queued));
+            assertInstanceOf(TradeInitialized.class, restored.getExecution().state());
+            assertTrue(savedRecord(restoredService, TRADE_ID).pendingEffects().isEmpty());
+            var send = assertInstanceOf(SendMessage.class, serviceEffects.element());
+            assertInstanceOf(SetupTradeMessage_A.class, send.message());
+            assertEquals(1, serviceEffects.size());
+        } finally {
+            await(restoredService.shutdown());
+        }
+    }
+
+    @Test
+    void aBanOnTheFirstSendAttemptAfterARestartEndsTheTake() throws Exception {
+        // The saved state before the take step ran: the trade exists, and no request is prepared yet.
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(blockingStub().initTrade(any())).thenAnswer(invocation -> {
+            entered.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return PubKeySharesResponse.getDefaultInstance();
+        });
+        var preparation = service.initializeTrade(initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        assertTrue(entered.await(10, TimeUnit.SECONDS));
+        var beforeTakeStep = savedRecord(service, TRADE_ID);
+        assertInstanceOf(Init.class, beforeTakeStep.trade().getExecution().state());
+        assertTrue(beforeTakeStep.pendingEffects().isEmpty());
+        release.countDown();
+        await(preparation);
+        await(service.shutdown());
+        serviceEffects.clear();
+        when(services.getUserService().getBannedUserService().isUserProfileBanned(peerNetworkId)).thenReturn(true);
+
+        var restoredService = serviceWithClock(services, grpcClient, serviceClock);
+        try {
+            var restored = await(restoreTrade(restoredService, beforeTakeStep));
+            assertInstanceOf(MuSigTradeState.Failed.class, restored.getState());
+            assertInstanceOf(Failed.class, restored.getExecution().state());
+            assertTrue(savedRecord(restoredService, TRADE_ID).pendingEffects().isEmpty());
+            assertTrue(serviceEffects.isEmpty());
+        } finally {
+            await(restoredService.shutdown());
+        }
+    }
+
+    @Test
+    void aRefusedTakeOfferRequestIsOnlyDroppedOnceTheTradeHasAdvanced() throws Exception {
+        await(service.initializeTrade(initializeTrade(muSigContract, myIdentity, myAccountPayload)));
+        PersistableEffect request = assertInstanceOf(SendMessage.class, serviceEffects.element());
+        await(submitMessage(service, setupMessage()));
+        var advanced = savedRecord(service, TRADE_ID);
+        assertInstanceOf(NonceSharesAndPartialSignaturesCreated.class, advanced.trade().getExecution().state());
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        Processor<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> processor =
+                (Processor) MuSigTradeProcessor.create(services, grpcClient, advanced.trade(), serviceClock);
+
+        var result = processor.handleRefusedEffect(
+                new StateMachineSnapshot<>(advanced.trade(), advanced.processedEventTypes()),
+                request,
+                new EffectRefusedException("Refused", new UserProfileBannedException(peerNetworkId.getId())));
+
+        assertTrue(result.isEmpty());
+    }
+
+    // The request was handed to the network, but the write of its removal failed: the last saved state still
+    // contains the request. The service is shut down, as before a restart.
+    private MuSigTradeRecord recordWithQueuedRequest() throws Exception {
+        var failNextSave = new AtomicBoolean();
+        onEffect = (tradeId, effect) -> failNextSave.set(true);
+        Persistence<?> persistence = service.getPersistence();
+        when(persistence.persistAsync(any())).thenAnswer(invocation -> failNextSave.getAndSet(false)
+                ? CompletableFuture.failedFuture(new IllegalStateException("Trade write failed"))
+                : CompletableFuture.completedFuture(null));
+        service.initializeTrade(initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        takeNextRetry(retries);
+        assertEquals(1, serviceEffects.size());
+        var queued = savedRecord(service, TRADE_ID);
+        assertEquals(1, queued.pendingEffects().size());
+        await(service.shutdown());
+        serviceEffects.clear();
+        serviceLogs.clear();
+        onEffect = (tradeId, effect) -> {};
+        return queued;
+    }
+
+    @Test
+    void shutdownReleasesTheWaitingCallerAndKeepsTheSavedRequest() throws Exception {
+        onEffect = (tradeId, effect) -> {
+            throw new IllegalStateException("Send failed");
+        };
+        var preparation = service.initializeTrade(initializeTrade(muSigContract, myIdentity, myAccountPayload));
+        takeNextRetry(retries);
+        assertFalse(preparation.isDone());
+        var saved = savedRecord(service, TRADE_ID);
+        assertEquals(1, saved.pendingEffects().size());
+
+        await(service.shutdown());
+        assertFailure(RejectedExecutionException.class, preparation);
+        assertSame(saved, savedRecord(service, TRADE_ID));
     }
 
     @Test

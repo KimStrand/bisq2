@@ -21,14 +21,17 @@ package bisq.common.processing.lane;
  * The result of one submitted input and its immediately processable raised inputs.
  * Completed and pending results contain a {@link ProcessingSummary}, which alone makes no durability guarantee.
  * A pending result identifies the coordination work that must be retried, without resubmitting the input.
- * Results describe this attempt; they are neither persisted nor updated after a later retry.
+ * A result describes one attempt and is not persisted or updated after a later retry. The exception is an
+ * initializer with a completion condition: its result comes once a saved checkpoint satisfies that condition,
+ * possibly after several retries.
  * Unexpected processor failures and closed-lane submissions still complete the future exceptionally.
  *
  * @param <S> complete processor snapshot, including any processing history
  */
 public sealed interface SubmissionResult<S> {
     /**
-     * Required checkpoints, setup and immediate outgoing handoffs finished for this attempt.
+     * Required checkpoints, setup and immediate outgoing handoffs finished for this attempt. For an initializer with
+     * a completion condition, a saved checkpoint satisfied that condition, possibly after several attempts.
      * A submission rejected before reaching a lane requires none of that work.
      * The processing summary may be deferred, rejected or failed. Completion does not confirm peer delivery.
      */
@@ -37,7 +40,8 @@ public sealed interface SubmissionResult<S> {
 
     /**
      * Coordination work remains pending in the given phase. The processing summary describes what the input
-     * already did; retry retained coordination work without resubmitting that input.
+     * already did; retry retained coordination work without resubmitting that input. An initializer with a
+     * completion condition does not return this result; it waits instead.
      */
     record Pending<S>(ProcessingSummary<S> processingSummary,
                       CoordinationPhase phase,

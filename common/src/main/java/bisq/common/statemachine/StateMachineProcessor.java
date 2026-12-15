@@ -221,21 +221,43 @@ public class StateMachineProcessor<M, E extends Event, F>
         try {
             E report = onProcessingFailure(snapshot.document(), flow.getId(), input, failure)
                     .orElseThrow(() -> failure);
-            checkState(!discard(snapshot, flow, report) && flow.canHandle(snapshot.document(), report),
-                    "Flow %s cannot handle its failure report", flow.getId());
-            FlowUpdate<M, E> update = flow.apply(snapshot.document(), report)
-                    .orElseThrow(() -> new IllegalStateException("Flow ignored its failure report: " + flow.getId()));
-            checkState(flow.isFailed(update.nextDocument()),
-                    "Failure report did not fail flow %s", flow.getId());
-            return new HandleResult.Failed<>(recordTransition(snapshot, flow, report, update.nextDocument()),
-                    update.output(),
-                    failure);
+            return applyFailureReport(snapshot, flow, report, failure);
         } catch (RuntimeException | Error reportingFailure) {
             if (reportingFailure != failure) {
                 failure.addSuppressed(reportingFailure);
             }
             throw failure;
         }
+    }
+
+    /**
+     * Fails a flow outside the handling of an input. A subclass uses it to end a flow's work in
+     * {@link #handleRefusedEffect}. As for a processing failure, the report goes directly to the flow, and its
+     * transition must establish the flow's failed state. Throws if the flow has stopped or cannot handle the report.
+     */
+    protected final HandleResult.Failed<StateMachineSnapshot<M, F>, E> failFlow(StateMachineSnapshot<M, F> snapshot,
+                                                                               F flowId,
+                                                                               E report,
+                                                                               RuntimeException cause) {
+        FlowRegistration<M, E, F> flow = requireFlow(flowId);
+        checkState(!isStopped(snapshot.document(), flow), "Flow %s has stopped", flowId);
+        return applyFailureReport(snapshot, flow, report, cause);
+    }
+
+    private HandleResult.Failed<StateMachineSnapshot<M, F>, E> applyFailureReport(
+            StateMachineSnapshot<M, F> snapshot,
+            FlowRegistration<M, E, F> flow,
+            E report,
+            RuntimeException failure) {
+        checkState(!discard(snapshot, flow, report) && flow.canHandle(snapshot.document(), report),
+                "Flow %s cannot handle its failure report", flow.getId());
+        FlowUpdate<M, E> update = flow.apply(snapshot.document(), report)
+                .orElseThrow(() -> new IllegalStateException("Flow ignored its failure report: " + flow.getId()));
+        checkState(flow.isFailed(update.nextDocument()),
+                "Failure report did not fail flow %s", flow.getId());
+        return new HandleResult.Failed<>(recordTransition(snapshot, flow, report, update.nextDocument()),
+                update.output(),
+                failure);
     }
 
     private StateMachineSnapshot<M, F> recordTransition(

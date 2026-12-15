@@ -260,11 +260,15 @@ public class MuSigTakeOfferReviewController implements Controller {
             timeoutScheduler.stop();
         }
         timeoutScheduler = UIScheduler.run(() -> {
-                    if (takeOfferAttempt != attempt) {
+                    // The handler below shows a result which is already there.
+                    if (takeOfferAttempt != attempt || attempt.isDone()) {
                         return;
                     }
-                    closeAndNavigateToHandler.accept(NavigationTarget.MU_SIG);
-                    new Popup().warning(Res.get("muSig.offer.taker.timeout.warning", 150)).show();
+                    // The take has not failed: the node continues with it, and Open Trades shows the trade. The
+                    // screen only stops waiting, so a later result changes nothing here.
+                    takeOfferAttempt = null;
+                    onShowOpenTrades();
+                    new Popup().information(Res.get("muSig.offer.taker.timeout.info")).show();
                 })
                 .after(150, TimeUnit.SECONDS);
         // The future completes when the trade is saved, its chat is set up and the request to the maker is

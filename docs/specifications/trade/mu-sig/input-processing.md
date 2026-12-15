@@ -9,6 +9,21 @@ Creating a trade requires an initial snapshot and a first protocol input. Save t
 setup or handlers run. Process the first input before messages that waited for initialization.
 Restoring an existing trade uses its saved checkpoint and does not create a new first input.
 
+The taker's confirmation waits across retries and trading pauses. It succeeds once the node hands
+the first request to the network and saves that handoff. A rejected initialization or a saved
+failure of the first step ends the wait with an error.
+
+A ban which refuses the first attempt to send a newly prepared first request ends the take. The node has
+never handed that request to the network. One write holds the failed take step, a neutral reason and the
+removal of the request. If that write fails, the node retries only the write, even if the ban lifts in the
+meantime. The wait ends with the ban after the write. The node sends nothing to the maker: no request, no
+error report, and none of the shared chat logs which the take step prepared. The saved reason does not
+name the ban or a profile.
+
+After an ordinary send error the next attempt is a retry. A ban which refuses a retry, or a request which
+the node restored after a restart, only removes the request, and the trade keeps its state. The network
+may already hold such a request.
+
 ## Messages before initialization
 
 - A message whose trade does not exist yet may wait only if its type is declared as able to wait.
@@ -114,6 +129,12 @@ occur again.
 - Logs are best-effort effects and are not persisted. After the producing checkpoint succeeds, attempt
   them after the persistable effects, even when an effect or its removal checkpoint fails. A failed log
   must not prevent later logs or replace the original failure. Do not retry logs or replay them after restart.
+  One exception: if a ban ends a take on the first attempt to send its first request, drop the shared chat
+  logs which the take step prepared.
+- Before the node sends a saved trade-protocol message between maker and taker, it checks both traders for a
+  ban. If one of them is banned, it does not call the network. The refusal is final: the node removes the
+  message and does not retry it. Other messages are not checked for a ban, for example case data for the
+  mediator and the maker's direct reply which rejects a take request.
 - Backend work inside handlers is not atomic with checkpoint persistence. A crash before the result
   is saved can repeat backend work. These rules do not establish exactly-once execution or peer delivery.
 

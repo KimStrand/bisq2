@@ -18,6 +18,7 @@
 package bisq.common.processing;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Synchronous business processing for one entity. The lane owns retention, persistence and effect execution.
@@ -53,6 +54,20 @@ public interface Processor<S, I extends Input> {
      * for later execution; unavailable commands must be rejected during this call.
      */
     HandleResult<S, I> handle(S snapshot, I input);
+
+    /**
+     * Decides whether an effect which was certainly not performed ends business work. The lane calls this when the
+     * effect executor refuses an effect ({@link EffectRefusedException}) on the first attempt after a handler
+     * produced it. Return a failure with a valid failure snapshot to end the work, or empty to only drop the effect,
+     * which is the default. The lane saves the removal of the effect together with a returned failure. The
+     * submission which produced the effect receives that failure, if it still waits for its result. Must not
+     * perform backend work.
+     */
+    default Optional<HandleResult.Failed<S, I>> handleRefusedEffect(S snapshot,
+                                                                    PersistableEffect effect,
+                                                                    EffectRefusedException refusal) {
+        return Optional.empty();
+    }
 
     /**
      * Describes ongoing work needed after restart, without modifying the snapshot or executing effects.

@@ -25,7 +25,10 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
 
-/** Internal failure report; network error notifications use the existing trade message. */
+/**
+ * Internal failure report; network error notifications use the existing trade message.
+ * A failure which the peer cannot know about is not reported to the peer.
+ */
 @ToString(callSuper = true)
 @Getter
 @EqualsAndHashCode(callSuper = true)
@@ -33,19 +36,34 @@ public final class MuSigProcessingFailedEvent extends MuSigTradeEvent implements
     private final TradeProtocolFailure tradeProtocolFailure;
     private final String errorMessage;
     private final String stackTrace;
+    private final boolean reportedToPeer;
 
     public MuSigProcessingFailedEvent(TradeProtocolFailure tradeProtocolFailure,
                                       String errorMessage,
-                                      String stackTrace) {
+                                      String stackTrace,
+                                      boolean reportedToPeer) {
         this.tradeProtocolFailure = tradeProtocolFailure;
         this.errorMessage = errorMessage;
         this.stackTrace = stackTrace;
+        this.reportedToPeer = reportedToPeer;
     }
 
     public static MuSigProcessingFailedEvent fromException(MuSigProtocolException exception) {
         return new MuSigProcessingFailedEvent(exception.getTradeProtocolFailure(),
                 ExceptionUtil.getRootCauseMessage(exception),
-                ExceptionUtil.getSafeStackTraceAsString(exception));
+                ExceptionUtil.getSafeStackTraceAsString(exception),
+                true);
+    }
+
+    /**
+     * The peer never received the take-offer request, so it does not know the trade. The details do not name the
+     * reason, because a banned taker is not told about the ban.
+     */
+    public static MuSigProcessingFailedEvent takeOfferRejected() {
+        return new MuSigProcessingFailedEvent(TradeProtocolFailure.OFFER_NOT_AVAILABLE,
+                "The offer is not available",
+                "",
+                false);
     }
 
     @Override
@@ -54,14 +72,16 @@ public final class MuSigProcessingFailedEvent extends MuSigTradeEvent implements
                 .setProcessingFailed(bisq.trade.protobuf.MuSigProcessingFailedEvent.newBuilder()
                         .setTradeProtocolFailure(tradeProtocolFailure.toProtoEnum())
                         .setErrorMessage(errorMessage)
-                        .setStackTrace(stackTrace));
+                        .setStackTrace(stackTrace)
+                        .setReportedToPeer(reportedToPeer));
     }
 
     public static MuSigProcessingFailedEvent fromProto(bisq.trade.protobuf.MuSigProcessingFailedEvent proto) throws UnresolvableProtobufException {
         try {
             return new MuSigProcessingFailedEvent(TradeProtocolFailure.fromProto(proto.getTradeProtocolFailure()),
                     proto.getErrorMessage(),
-                    proto.getStackTrace());
+                    proto.getStackTrace(),
+                    proto.getReportedToPeer());
         } catch (RuntimeException exception) {
             throw new UnresolvableProtobufException(exception);
         }

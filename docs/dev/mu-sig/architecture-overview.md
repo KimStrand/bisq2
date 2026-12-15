@@ -181,5 +181,7 @@ startup, `LaneRouter.start()` publishes every restored trade before it queues re
 A published state is the current local state, also when its save failed. It does not confirm a save or a
 delivery. An observer must not block and wait for the same lane.
 
-An operation future reports one submission; the read model reports the ongoing state. A future can fail although
-its transition was applied and only later work is unfinished.
+Most operation futures report one submission. Such a future can fail if a transition applied and later
+work is unfinished. The taker's initializer supplies a condition on the saved checkpoint. Its future
+can span multiple lane turns while the lane finishes the first request. The read model reports ongoing
+state in both cases.

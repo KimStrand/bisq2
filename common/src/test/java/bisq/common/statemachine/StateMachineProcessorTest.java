@@ -19,6 +19,7 @@ package bisq.common.statemachine;
 
 import bisq.common.processing.Command;
 import bisq.common.processing.Effect;
+import bisq.common.processing.EffectRefusedException;
 import bisq.common.processing.HandleResult;
 import bisq.common.processing.PersistableEffect;
 import bisq.common.processing.ProtocolLogMessage;
@@ -536,6 +537,40 @@ class StateMachineProcessorTest {
         assertEquals(0, behavior.parentReactions);
     }
 
+    @Test
+    void aSubclassFailsAFlowForARefusedEffectLikeAProcessingFailure() {
+        var behavior = new Behavior();
+        behavior.flowFailedByRefusal = Optional.of(Flow.EXECUTION);
+        var processor = new TestProcessor(behavior);
+        var refusal = new EffectRefusedException("Refused", new IllegalStateException("Receiver banned"));
+        var before = initial(true);
+
+        var result = processor.handleRefusedEffect(before, new TestEffect("send"), refusal).orElseThrow();
+
+        assertSame(refusal, result.cause());
+        assertInstanceOf(Failed.class, result.nextSnapshot().document().flow(Flow.EXECUTION).state());
+        assertSame(before.document().flow(Flow.MEDIATION), result.nextSnapshot().document().flow(Flow.MEDIATION));
+        assertEquals(Map.of(Flow.EXECUTION, Set.of(FailureReported.class)), result.nextSnapshot().processedEventTypes());
+        // The parent reacts to the failure as it does to a processing failure.
+        assertEquals(List.of(new ChildFailed()), result.output().raisedInputs());
+        assertEquals(1, behavior.failureHandlerAttempts);
+        assertEquals(0, behavior.failureReports);
+    }
+
+    @Test
+    void aFlowWhichHasFailedCannotBeFailedAgain() {
+        var behavior = new Behavior();
+        behavior.flowFailedByRefusal = Optional.of(Flow.EXECUTION);
+        var processor = new TestProcessor(behavior);
+        var refusal = new EffectRefusedException("Refused", new IllegalStateException("Receiver banned"));
+        var failedOnce = processor.handleRefusedEffect(initial(true), new TestEffect("send"), refusal)
+                .orElseThrow().nextSnapshot();
+
+        assertThrows(IllegalStateException.class,
+                () -> processor.handleRefusedEffect(failedOnce, new TestEffect("report"), refusal));
+        assertEquals(1, behavior.failureHandlerAttempts);
+    }
+
     @ParameterizedTest
     @EnumSource(value = FailureMode.class, names = {"MISSING", "IGNORED", "THROWS", "NON_FAILED"})
     void unsuccessfulFailureReportingThrowsTheOriginalFailureWithoutRecursing(FailureMode mode) {
@@ -847,6 +882,7 @@ class StateMachineProcessorTest {
         private boolean recoverWork;
         private boolean rejectCommands;
         private FailureMode failureMode = FailureMode.VALID;
+        private Optional<Flow> flowFailedByRefusal = Optional.empty();
         private int preparedHandlers;
         private int workAttempts;
         private int failureReports;
@@ -874,6 +910,12 @@ class StateMachineProcessorTest {
                                                       RuntimeException failure) {
             behavior.failureReports++;
             return behavior.failureMode == FailureMode.MISSING ? Optional.empty() : Optional.of(new FailureReported());
+        }
+
+        @Override
+        public Optional<HandleResult.Failed<StateMachineSnapshot<Document, Flow>, Event>> handleRefusedEffect(
+                StateMachineSnapshot<Document, Flow> snapshot, PersistableEffect effect, EffectRefusedException refusal) {
+            return behavior.flowFailedByRefusal.map(flow -> failFlow(snapshot, flow, new FailureReported(), refusal));
         }
 
         private static List<FlowRegistration<Document, Event, Flow>> registrations(Behavior behavior) {

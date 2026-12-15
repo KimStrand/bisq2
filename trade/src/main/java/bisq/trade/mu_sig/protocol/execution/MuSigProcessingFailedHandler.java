@@ -35,7 +35,10 @@ import bisq.trade.mu_sig.protocol.execution.MuSigTradeExecutionState.Failed;
 import java.util.List;
 import java.util.Optional;
 
-/** Records a local failure and notifies the peer with the existing V1 error message. */
+/**
+ * Records a local failure and notifies the peer with the existing V1 error message. A failure which the peer cannot
+ * know about is recorded without the message and without a shared log.
+ */
 public final class MuSigProcessingFailedHandler<S extends MuSigTradeExecutionState>
         extends MuSigTransitionHandler<S, MuSigProcessingFailedEvent, Failed, MuSigTradeExecutionData> {
     public MuSigProcessingFailedHandler(MuSigProtocolContext context, FlowSnapshot<S, MuSigTradeExecutionData> flow) {
@@ -49,6 +52,12 @@ public final class MuSigProcessingFailedHandler<S extends MuSigTradeExecutionSta
                         event.getErrorMessage(),
                         event.getStackTrace())))
                 .build();
+        if (!event.isReportedToPeer()) {
+            return new Transition<>(flow.to(new Failed(), nextData),
+                    List.of(),
+                    List.of(new ExecutionFailedEvent()),
+                    List.of(new CancelScheduledEvent(MuSigExecutionProtocol.CLOSE_TRADE_TIMEOUT_ID)));
+        }
         MuSigReportErrorMessage message = new MuSigReportErrorMessage(StringUtils.createUid(),
                 tradeId,
                 context.protocolVersion(),

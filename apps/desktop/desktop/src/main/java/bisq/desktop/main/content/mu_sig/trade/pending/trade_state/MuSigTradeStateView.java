@@ -169,7 +169,7 @@ public class MuSigTradeStateView extends View<VBox, MuSigTradeStateModel, MuSigT
         acceptMediationResultButton.disableProperty().bind(
                 model.getMediationResultAcceptanceAvailable().not());
         rejectMediationResultButton.disableProperty().bind(
-                model.getIsTradeCompleted());
+                model.getMediationResultRejectionAvailable().not());
         acceptMediationResultButton.visibleProperty().bind(model.getShowMediationResultDecisionButtons());
         acceptMediationResultButton.managedProperty().bind(model.getShowMediationResultDecisionButtons());
         rejectMediationResultButton.visibleProperty().bind(model.getShowMediationResultDecisionButtons());

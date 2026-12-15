@@ -121,7 +121,8 @@ class MuSigFailureHandlingTest extends MuSigSellerAsTakerFixture {
         assertRejected(() -> protocol.handle(new MuSigProcessingFailedEvent(
                 TradeProtocolFailure.UNKNOWN,
                 "Injected failure",
-                "Injected stack trace")));
+                "Injected stack trace",
+                true)));
         assertRejected(() -> protocol.handle(new ExecutionFailedEvent()));
         assertSame(before, protocol.getTrade());
         assertTrue(effects.isEmpty());

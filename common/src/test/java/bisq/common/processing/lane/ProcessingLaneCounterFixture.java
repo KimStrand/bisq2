@@ -20,6 +20,7 @@ package bisq.common.processing.lane;
 import bisq.common.processing.CancelScheduledInput;
 import bisq.common.processing.Command;
 import bisq.common.processing.Effect;
+import bisq.common.processing.EffectRefusedException;
 import bisq.common.processing.HandleResult;
 import bisq.common.processing.Input;
 import bisq.common.processing.PersistableEffect;
@@ -227,6 +228,10 @@ class ProcessingLaneCounterFixture {
         Consumer<ProtocolLogMessage> onLog = entry -> {};
         SnapshotListener<Counter> onSnapshot = (snapshot, persistenceFailure, setupFailure) -> {};
         Runnable onSchedule = () -> {};
+        Optional<Predicate<Checkpoint<Counter, CounterInput>>> completionCondition = Optional.empty();
+        BiFunction<Counter, PersistableEffect, Optional<HandleResult.Failed<Counter, CounterInput>>> refusalHandler =
+                (snapshot, effect) -> Optional.empty();
+        final List<PersistableEffect> refused = new ArrayList<>();
 
         Fixture() {
             clock.setTime(NOW.toEpochMilli());
@@ -317,7 +322,7 @@ class ProcessingLaneCounterFixture {
             if (initializerReturnsNull) {
                 return null;
             }
-            return new Initialization<>(new Counter(0, false), firstInput);
+            return new Initialization<>(new Counter(0, false), firstInput, completionCondition);
         }
 
         Processor<Counter, CounterInput> createProcessor(Counter initialSnapshot) {
@@ -334,6 +339,13 @@ class ProcessingLaneCounterFixture {
                 @Override
                 public boolean canStillBeHandled(Counter snapshot, CounterInput input) {
                     return stillHandleable.test(snapshot, input);
+                }
+
+                @Override
+                public Optional<HandleResult.Failed<Counter, CounterInput>> handleRefusedEffect(
+                        Counter snapshot, PersistableEffect effect, EffectRefusedException refusal) {
+                    refused.add(effect);
+                    return refusalHandler.apply(snapshot, effect);
                 }
 
                 @Override

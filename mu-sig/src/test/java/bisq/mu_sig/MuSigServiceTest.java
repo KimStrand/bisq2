@@ -40,18 +40,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @Isolated // DevMode is a static flag of the process
 class MuSigServiceTest {
     private final Observable<Boolean> activated = new Observable<>(false);
+    private final OfferService offers = mock(OfferService.class);
     private final TradeService trades = mock(TradeService.class);
     private boolean devModeBefore;
     private MuSigService service;
@@ -60,7 +63,6 @@ class MuSigServiceTest {
     void setUp() {
         devModeBefore = DevMode.isDevMode();
         DevMode.setDevMode(true);
-        OfferService offers = mock(OfferService.class);
         when(offers.initializeMuSigOfferService()).thenReturn(CompletableFuture.completedFuture(true));
         when(offers.shutdownMuSigOfferService()).thenReturn(CompletableFuture.completedFuture(true));
         SettingsService settings = mock(SettingsService.class);
@@ -103,6 +105,45 @@ class MuSigServiceTest {
     }
 
     @Test
+    void activatingStartsTheOfferServiceOnlyAfterTheTradeServiceHasStarted() {
+        CompletableFuture<Boolean> started = new CompletableFuture<>();
+        when(trades.initializeMuSigTradeService()).thenReturn(started);
+
+        activated.set(true);
+
+        // The offer service publishes the user's offers when it starts.
+        verify(offers, never()).initializeMuSigOfferService();
+        started.complete(true);
+        verify(offers).initializeMuSigOfferService();
+        assertTrue(service.isActivated());
+    }
+
+    @Test
+    void turningMuSigOnAgainDoesNotStartTheOfferServiceWhileTheTradeServiceRefusesToStart() {
+        activated.set(true);
+        activated.set(false);
+        // The trade service starts once per run. After its shutdown it refuses another start.
+        when(trades.initializeMuSigTradeService())
+                .thenReturn(CompletableFuture.failedFuture(new RejectedExecutionException("Trade service is closed")));
+
+        activated.set(true);
+
+        // Only the first activation has started the offer service.
+        verify(offers).initializeMuSigOfferService();
+        assertEquals(MuSigService.State.ACTIVATING_FAILED, service.getState());
+    }
+
+    @Test
+    void aTradeServiceWhichReportsNoStartKeepsTheOfferServiceStopped() {
+        when(trades.initializeMuSigTradeService()).thenReturn(CompletableFuture.completedFuture(false));
+
+        activated.set(true);
+
+        verify(offers, never()).initializeMuSigOfferService();
+        assertEquals(MuSigService.State.ACTIVATING_FAILED, service.getState());
+    }
+
+    @Test
     void shutdownWaitsUntilTheTradeServiceHasStopped() {
         CompletableFuture<Boolean> drained = new CompletableFuture<>();
         when(trades.shutdownMuSigTradeService()).thenReturn(drained);
@@ -114,5 +155,73 @@ class MuSigServiceTest {
         assertFalse(shutdown.isDone());
         drained.complete(true);
         assertTrue(shutdown.join());
+    }
+
+    @Test
+    void shutdownWaitsForADeactivationWhichStillRuns() {
+        CompletableFuture<Boolean> drained = new CompletableFuture<>();
+        when(trades.shutdownMuSigTradeService()).thenReturn(drained);
+        activated.set(true);
+        // The user turns MuSig off and quits while the trade service still saves its accepted work.
+        activated.set(false);
+        assertEquals(MuSigService.State.DEACTIVATING, service.getState());
+
+        CompletableFuture<Boolean> shutdown = service.shutdown();
+
+        assertFalse(shutdown.isDone());
+        drained.complete(true);
+        assertTrue(shutdown.join());
+        verify(trades).shutdownMuSigTradeService();
+    }
+
+    @Test
+    void shutdownWaitsForAnActivationWhichStillRunsAndThenStopsTheTradeService() {
+        CompletableFuture<Boolean> started = new CompletableFuture<>();
+        when(trades.initializeMuSigTradeService()).thenReturn(started);
+        activated.set(true);
+        assertEquals(MuSigService.State.ACTIVATING, service.getState());
+
+        CompletableFuture<Boolean> shutdown = service.shutdown();
+
+        assertFalse(shutdown.isDone());
+        verify(trades, never()).shutdownMuSigTradeService();
+        started.complete(true);
+        assertTrue(shutdown.join());
+        verify(trades).shutdownMuSigTradeService();
+    }
+
+    @Test
+    void shutdownStopsTheTradeServiceAfterAnActivationWhichFailed() {
+        CompletableFuture<Boolean> started = new CompletableFuture<>();
+        when(trades.initializeMuSigTradeService()).thenReturn(started);
+        activated.set(true);
+
+        CompletableFuture<Boolean> shutdown = service.shutdown();
+        // The trade service may have started a part of its work before it failed.
+        started.completeExceptionally(new IllegalStateException("The MuSig backend client did not start"));
+
+        assertTrue(shutdown.join());
+        verify(trades).shutdownMuSigTradeService();
+        assertEquals(MuSigService.State.DEACTIVATED, service.getState());
+    }
+
+    @Test
+    void everyShutdownCallerWaitsUntilTheTradeServiceHasStopped() {
+        CompletableFuture<Boolean> started = new CompletableFuture<>();
+        CompletableFuture<Boolean> drained = new CompletableFuture<>();
+        when(trades.initializeMuSigTradeService()).thenReturn(started);
+        when(trades.shutdownMuSigTradeService()).thenReturn(drained);
+        activated.set(true);
+
+        CompletableFuture<Boolean> first = service.shutdown();
+        CompletableFuture<Boolean> second = service.shutdown();
+        started.complete(true);
+
+        assertFalse(first.isDone());
+        assertFalse(second.isDone());
+        drained.complete(true);
+        assertTrue(first.join());
+        assertTrue(second.join());
+        verify(trades).shutdownMuSigTradeService();
     }
 }

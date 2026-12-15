@@ -90,6 +90,14 @@ public final class MuSigTradeReadModel {
         }
 
         /**
+         * Whether the trade is in a step in which the trader can reject a mediation result. The protocol uses the
+         * rule of a mediation request for a rejection. Presentation only: the protocol checks each rejection.
+         */
+        public boolean allowsMediationResultRejection() {
+            return allowsMediationRequest();
+        }
+
+        /**
          * Whether the trade is in a step in which the trader can sign the payout of an accepted mediation result.
          * Presentation only: the protocol checks each acceptance.
          */

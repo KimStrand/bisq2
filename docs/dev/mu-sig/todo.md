@@ -22,7 +22,7 @@ authorizes a behavior change which is not agreed. Start with the [architecture o
   and its message never arrives, the maker's Bitcoin is locked, but V2 refuses the maker's mediation request. V1
   checks no trade step for a request. Decide whether the maker can request mediation in that state.
 - **Build arbitration.** Agreed: arbitration is a flow of its own. It is not built yet. V1 is the source for the
-  rules, the messages and the texts; after V1 is removed, in Git history (for example commit b3eb952f38). Two
+  rules, the messages and the texts; after V1 is removed, in Git history (for example commit bac6dd1d1c). Two
   findings about V1, from its code and not from a run:
   - The request must carry only the chat messages of the two traders. V1 forwards the whole chat, with the message
     of the mediator in it. The arbitrator ignores such a request (rule 3 of the
@@ -72,6 +72,23 @@ authorizes a behavior change which is not agreed. Start with the [architecture o
   [trade restrictions](../../specifications/trade/trade-restrictions.md).
 - **Fresh payment-details response.** Decide whether a mediator needs a second response after the first one
   succeeded. Establish a use case first.
+- **A take which is not handed off has no limit and no cancel.** After the taker confirms a take, the node tries
+  to hand the first request to the network every second, also after a restart, until it works. The take screen
+  stops waiting after 150 seconds, the node does not. The taker cannot cancel the take. So a trade can start long
+  after the confirmation, if the offer is still open then. A limit is only safe if the request cannot leave the
+  node afterwards: after a failed attempt the network can still send its own copy. The wait for the maker's
+  answer has no limit either. Nothing is decided.
+- **A ban after the first send attempt leaves a take which waits for good.** A ban which refuses a retry of the
+  first request, or a request which the node restored after a restart, only removes the request (see "New trade
+  initialization" in the [input processing](../../specifications/trade/mu-sig/input-processing.md)). The trade
+  then waits for the maker without an end, and the taker cannot archive it. In the running node the taker's
+  confirmation succeeds, although the node may never have handed the request to the network. The node does not
+  end the take there, because the network may already hold the request. It belongs to one decision about bans on
+  trades which are in progress. Nothing is decided.
+- **A failed take step reports the error to a maker who does not know the trade.** The take step calls the backend
+  before it creates the first request. If that call fails, the failure step still sends an error report to the
+  maker. The maker has no trade with that ID, so its node keeps the report as one of the 100 messages which wait
+  for a trade. Only a take which a ban ends sends no report.
 
 ## Backend
 
@@ -149,6 +166,11 @@ authorizes a behavior change which is not agreed. Start with the [architecture o
   this effect is the only one which overrides `replayOnRestart`. One rule "while the trade is in
   `AccountPayloadReceived`, observe the deposit" could replace all three, as the lane follows the saved
   deadlines for timers. Parked: such a rule would be a new concept in the lane.
+- **The lane does not check that a persistable effect is a new instance.** It tracks by instance whether it has
+  already attempted such an effect. If a processor returned an instance again while it is still queued, the lane
+  would treat its next attempt as the first one, and a ban on that attempt would end a take. The Javadoc of
+  `ProcessingOutput` states the rule, and MuSig builds a new message for every step. An attempt history for each
+  queue entry would remove the rule.
 
 ## Branch preparation
 

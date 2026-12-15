@@ -434,11 +434,16 @@ mining-fee payer. Defining the shared fee schedule, deciding whether it keys off
 maximum or actual trade amount for range offers, and agreeing or persisting the fee
 are trade-protocol follow-ups outside this use case.
 
-The confirm action starts the trade. The review step owns the take-offer outcome
-handling: send timeout, success state, error and peer-error reporting, and the expected
-rejection flows (banned or rate-limited profiles, no mediator, no arbitrator). Their
-concrete UX is controller behavior and not specified here, but every synchronous or
-asynchronous failure must leave the flow in a state where the taker can retry or close.
+The confirm action starts the trade. While the node waits for the
+[outcome of the first request](../../trade/mu-sig/input-processing.md#new-trade-initialization),
+the review shows the sending screen and disables confirmation. A definitive failure or rejection
+restores confirmation. The review also reports errors from the maker and rejections such as
+banned or rate-limited profiles and unavailable mediators or arbitrators.
+
+Closing the review or reaching its timeout ends the wait on that screen. At the timeout the review opens
+Open Trades and tells the taker that the take needs more time than expected. It does not report a failure.
+Accepted work continues under its original trade ID. Reopening the offer follows the repeat-take
+confirmation rule.
 
 ---
 

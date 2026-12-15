@@ -22,6 +22,8 @@ import bisq.common.application.Service;
 import bisq.common.observable.Pin;
 import bisq.common.observable.map.ReadOnlyObservableMap;
 import bisq.common.processing.Input;
+import bisq.common.processing.EffectRefusedException;
+import bisq.common.processing.SendMessage;
 import bisq.common.processing.Processor;
 import bisq.common.processing.lane.Checkpoint;
 import bisq.common.processing.lane.Initialization;
@@ -449,12 +451,22 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
     /* --------------------------------------------------------------------- */
 
     /**
-     * Submits the taker's initializer under the trade ID which follows from the command. Completion includes setup
-     * and the first local protocol step. A trade restriction which arrives during the setup pauses that step: the
-     * future still completes, and the step runs when the restriction ends.
+     * Submits the taker's initializer under the trade ID which follows from the command. Completes after the
+     * first request is handed to the network and that handoff is saved. A save, setup or handoff retry or a
+     * paused first step keeps the future open. A rejection or a saved failure ends the take. If the first request
+     * was refused, for example because a trader is banned, the future fails with the reason for the refusal.
      */
     public CompletableFuture<Void> initializeTrade(InitializeTrade command) {
-        return submit(command.getTradeId(), command);
+        return submit(command.getTradeId(), command)
+                .exceptionallyCompose(failure -> {
+                    Throwable cause = failure instanceof CompletionException && failure.getCause() != null
+                            ? failure.getCause()
+                            : failure;
+                    if (cause instanceof EffectRefusedException refusal && refusal.getCause() != null) {
+                        return CompletableFuture.failedFuture(refusal.getCause());
+                    }
+                    return CompletableFuture.failedFuture(failure);
+                });
     }
 
     /**
@@ -553,7 +565,8 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
                 .initializeOn(InitializeTrade.class,
                         command -> new Initialization<>(
                                 new StateMachineSnapshot<>(tradeInitializer.initializeForTaker(command), Map.of()),
-                                new MuSigTakeOfferEvent()))
+                                new MuSigTakeOfferEvent(),
+                                Optional.of(MuSigTradeService::isTakeOfferFinished)))
                 .initializeOn(SetupTradeMessage_A.class,
                         message -> new Initialization<>(
                                 new StateMachineSnapshot<>(tradeInitializer.initializeForMaker(message), Map.of()),
@@ -564,6 +577,14 @@ public final class MuSigTradeService implements Service, PersistenceClient<MuSig
                         MuSigDisputeCasePaymentDetailsRequest.class)
                 .setupWith(snapshot -> setupTrade(snapshot.document()))
                 .build();
+    }
+
+    private static boolean isTakeOfferFinished(Checkpoint<StateMachineSnapshot<MuSigTrade<?>, Flow>, Event> checkpoint) {
+        // The first step replaces the retained command with its outgoing request, or records a failure. A refusal
+        // of that request removes it and records a failure in the same write.
+        return checkpoint.pendingInputs().stream().noneMatch(MuSigTakeOfferEvent.class::isInstance) &&
+                checkpoint.pendingEffects().stream().noneMatch(effect ->
+                        effect instanceof SendMessage<?, ?> send && send.message() instanceof SetupTradeMessage_A);
     }
 
     /** Creates the processor of a new or a restored trade. The role of the trade selects the protocol. */

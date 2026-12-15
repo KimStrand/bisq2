@@ -18,7 +18,6 @@
 package bisq.trade.mu_sig;
 
 import bisq.common.util.StringUtils;
-import bisq.network.p2p.services.data.BroadcastResult;
 import bisq.offer.mu_sig.MuSigOffer;
 import bisq.offer.mu_sig.MuSigOfferService;
 import bisq.settings.SettingsService;
@@ -32,8 +31,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Removes the maker's offer once the offer was taken, if the user chose to close offers when taken. The offer counts
  * as taken when the maker has received the peer's deposit transaction; that data stays in the trade in every later
- * state, including failure. The rule only looks at the current trade and offer, so it also catches up after a
- * restart. Removal is best effort: a failure is logged and never affects the trade.
+ * state, including failure. The rule only looks at the current trade and at the maker's own offers, so it also
+ * catches up after a restart. Removal is best effort: a failure is logged and never affects the trade.
  */
 @Slf4j
 final class MuSigTakenOfferRemoval {
@@ -55,7 +54,9 @@ final class MuSigTakenOfferRemoval {
             return;
         }
         String offerId = trade.getContract().getOffer().getId();
-        offerService.findOffer(offerId)
+        // The maker's own offers are loaded before any service starts. So the rule also finds the offer of a restored
+        // trade, although the offer service starts after the trade service.
+        offerService.getMyMuSigOffersService().findOffer(offerId)
                 .filter(offer -> requestedOfferIds.add(offerId))
                 .ifPresent(offer -> removeOffer(offer)
                         .whenComplete((result, failure) -> {
@@ -69,11 +70,15 @@ final class MuSigTakenOfferRemoval {
                         }));
     }
 
-    // The offer service can fail before it returns its future. Such a failure ends the request like a failed future,
-    // so that a later update tries again.
-    private CompletableFuture<BroadcastResult> removeOffer(MuSigOffer offer) {
+    // The offer is deactivated first: the offer service does not publish a deactivated offer, and the maker accepts
+    // no take offer request for it. It leaves the maker's own offers only when the removal from the network did not
+    // fail. So after a failed removal the own offers still hold the offer, and a later update or the next start
+    // tries again.
+    // The offer service can fail before it returns its future. Such a failure ends the request like a failed future.
+    private CompletableFuture<Void> removeOffer(MuSigOffer offer) {
         try {
-            return offerService.removeOffer(offer);
+            return offerService.deactivateOffer(offer)
+                    .thenAccept(broadcastResult -> offerService.getMyMuSigOffersService().removeOffer(offer));
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }

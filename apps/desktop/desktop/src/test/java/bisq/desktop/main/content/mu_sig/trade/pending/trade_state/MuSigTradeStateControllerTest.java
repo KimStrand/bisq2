@@ -43,6 +43,7 @@ class MuSigTradeStateControllerTest {
         MuSigTradeStateController.updateMediationResultControls(model);
 
         assertThat(model.getMediationResultAcceptanceAvailable().get()).isFalse();
+        assertThat(model.getMediationResultRejectionAvailable().get()).isFalse();
         assertThat(model.getShowMediationResultDecisionButtons().get()).isFalse();
     }
 
@@ -60,6 +61,30 @@ class MuSigTradeStateControllerTest {
             assertThat(model.getMediationResultAcceptanceAvailable().get())
                     .as("Acceptance availability in %s", progress)
                     .isEqualTo(signingStates.contains(progress));
+        }
+    }
+
+    @Test
+    void rejectionIsAvailableOnlyWhileTheDepositTransactionIsPublishedOrReceived() {
+        MuSigTradeStateModel model = createEligibleModel();
+        Set<Progress> rejectionStates = Set.of(Progress.DEPOSIT_TX_PUBLISHED,
+                Progress.ACCOUNT_PAYLOAD_RECEIVED,
+                Progress.DEPOSIT_TX_CONFIRMED,
+                Progress.PAYMENT_INITIATED,
+                Progress.PAYMENT_INITIATED_MESSAGE_RECEIVED,
+                Progress.PAYMENT_RECEIPT_CONFIRMED);
+
+        for (Progress progress : Progress.values()) {
+            model.getProgress().set(progress);
+            MuSigTradeStateController.updateMediationResultControls(model);
+
+            assertThat(model.getMediationResultRejectionAvailable().get())
+                    .as("Rejection availability in %s", progress)
+                    .isEqualTo(rejectionStates.contains(progress));
+            // The step only disables a button. It does not hide the buttons.
+            assertThat(model.getShowMediationResultDecisionButtons().get())
+                    .as("Decision buttons in %s", progress)
+                    .isTrue();
         }
     }
 
@@ -154,6 +179,10 @@ class MuSigTradeStateControllerTest {
         assertThat(model.getMediationResultAcceptanceAvailable().get())
                 .as("Acceptance availability with %s", description)
                 .isEqualTo(canAccept);
+        // The eligible model is in a step which allows a rejection.
+        assertThat(model.getMediationResultRejectionAvailable().get())
+                .as("Rejection availability with %s", description)
+                .isEqualTo(canDecide);
     }
 
     private static MuSigMediationResult createResult(MediationPayoutDistributionType distributionType) {

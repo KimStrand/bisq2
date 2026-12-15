@@ -587,6 +587,7 @@ message MuSigProcessingFailedEvent {
   TradeProtocolFailure tradeProtocolFailure = 1;
   string errorMessage = 2;
   string stackTrace = 3;
+  bool reportedToPeer = 4;
 }
 
 message TradeArchivedEvent {

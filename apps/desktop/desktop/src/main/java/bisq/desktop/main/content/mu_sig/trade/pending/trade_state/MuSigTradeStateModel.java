@@ -56,6 +56,7 @@ public class MuSigTradeStateModel implements Model {
     private final ObjectProperty<Optional<Mediation>> mediation = new SimpleObjectProperty<>(Optional.empty());
     private final ObjectProperty<MuSigDisputeState> disputeState = new SimpleObjectProperty<>(MuSigDisputeState.NO_DISPUTE);
     private final BooleanProperty mediationResultAcceptanceAvailable = new SimpleBooleanProperty();
+    private final BooleanProperty mediationResultRejectionAvailable = new SimpleBooleanProperty();
     private final BooleanProperty showMediationResultDecisionButtons = new SimpleBooleanProperty();
     private final StringProperty mediationBannerText = new SimpleStringProperty();
     private final StringProperty arbitrationBannerText = new SimpleStringProperty();
@@ -82,6 +83,7 @@ public class MuSigTradeStateModel implements Model {
         mediation.set(Optional.empty());
         disputeState.set(MuSigDisputeState.NO_DISPUTE);
         mediationResultAcceptanceAvailable.set(false);
+        mediationResultRejectionAvailable.set(false);
         showMediationResultDecisionButtons.set(false);
         mediationBannerText.set(null);
         arbitrationBannerText.set(null);

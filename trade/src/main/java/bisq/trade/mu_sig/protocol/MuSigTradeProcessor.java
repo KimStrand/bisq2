@@ -17,17 +17,24 @@
 
 package bisq.trade.mu_sig.protocol;
 
+import bisq.common.processing.EffectRefusedException;
+import bisq.common.processing.HandleResult;
+import bisq.common.processing.PersistableEffect;
+import bisq.common.processing.SendMessage;
 import bisq.common.statemachine.Event;
 import bisq.common.statemachine.FlowRegistration;
 import bisq.common.statemachine.FlowSnapshot;
 import bisq.common.statemachine.StateMachineProcessor;
+import bisq.common.statemachine.StateMachineSnapshot;
 import bisq.common.timer.Clock;
 import bisq.trade.ServiceProvider;
 import bisq.trade.mu_sig.grpc.MusigGrpcClient;
+import bisq.trade.mu_sig.messages.network.SetupTradeMessage_A;
 import bisq.trade.mu_sig.protocol.MuSigProtocol.Flow;
 import bisq.trade.mu_sig.protocol.events.MuSigProcessingFailedEvent;
 import bisq.trade.mu_sig.protocol.execution.MuSigExecutionProtocol;
 import bisq.trade.mu_sig.protocol.execution.MuSigTradeExecutionState;
+import bisq.trade.mu_sig.protocol.execution.MuSigTradeExecutionState.TradeInitialized;
 import bisq.trade.mu_sig.protocol.execution.buyer_as_maker.MuSigBuyerAsMakerProtocol;
 import bisq.trade.mu_sig.protocol.execution.buyer_as_taker.MuSigBuyerAsTakerProtocol;
 import bisq.trade.mu_sig.protocol.execution.seller_as_maker.MuSigSellerAsMakerProtocol;
@@ -166,5 +173,29 @@ public final class MuSigTradeProcessor<S extends MuSigTradeExecutionState>
                 input.getClass().getSimpleName(),
                 classified);
         return Optional.of(MuSigProcessingFailedEvent.fromException(classified));
+    }
+
+    /**
+     * A ban which refuses the first attempt to send the take-offer request ends the take: the maker has not received
+     * the request, so it does not know the trade. The execution fails with neutral details and without a report to
+     * the maker. Every other refused effect is only dropped.
+     */
+    @Override
+    public Optional<HandleResult.Failed<StateMachineSnapshot<MuSigTrade<S>, Flow>, Event>> handleRefusedEffect(
+            StateMachineSnapshot<MuSigTrade<S>, Flow> snapshot,
+            PersistableEffect effect,
+            EffectRefusedException refusal) {
+        boolean isTakeOfferRequest = effect instanceof SendMessage<?, ?> send &&
+                send.message() instanceof SetupTradeMessage_A;
+        if (!isTakeOfferRequest || !(snapshot.document().getExecution().state() instanceof TradeInitialized)) {
+            return Optional.empty();
+        }
+        // The lane logs the message of this cause after it has saved the failure. The message does not name the
+        // ban; the waiting confirmation gets the reason of the refusal from the cause.
+        EffectRefusedException rejection = new EffectRefusedException("Take offer rejected", refusal.getCause());
+        return Optional.of(failFlow(snapshot,
+                Flow.EXECUTION,
+                MuSigProcessingFailedEvent.takeOfferRejected(),
+                rejection));
     }
 }

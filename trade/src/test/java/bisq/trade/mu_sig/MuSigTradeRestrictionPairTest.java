@@ -395,7 +395,7 @@ class MuSigTradeRestrictionPairTest extends MuSigTradeServicePairFixture {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void initializationSucceedsWhileARestrictionPausesTheFirstStep(boolean haltTrading) throws Exception {
+    void initializationWaitsWhileARestrictionPausesTheFirstStep(boolean haltTrading) throws Exception {
         automaticDelivery = false;
         var taker = taker();
         var restricted = new ObservableSet<AuthorizedAlertData>();
@@ -406,9 +406,13 @@ class MuSigTradeRestrictionPairTest extends MuSigTradeServicePairFixture {
                 .thenReturn(taker.alerts)
                 .thenReturn(restricted);
 
-        await(taker.service.initializeTrade(
-                initializeTrade(contract, taker.identity, taker.account.getAccountPayload())));
+        var command = initializeTrade(contract, taker.identity, taker.account.getAccountPayload());
+        var take = taker.service.initializeTrade(command);
+        // The archive command reaches the lane during the restriction and rejects the open trade.
+        // Its result lets the test inspect the take after the initializer's first turn.
+        assertFailure(MuSigProtocolException.class, taker.service.archiveTrade(tradeId));
 
+        assertFalse(take.isDone());
         assertInstanceOf(Init.class, taker.saved().trade().getExecution().state());
         assertEquals(1, taker.saved().pendingInputs().size());
         assertInstanceOf(MuSigTakeOfferEvent.class, taker.saved().pendingInputs().getFirst());
@@ -419,7 +423,8 @@ class MuSigTradeRestrictionPairTest extends MuSigTradeServicePairFixture {
                 .thenReturn(taker.alerts);
         // Any change of the alerts lets the lanes continue. This alert restricts nothing.
         taker.alerts.add(mock(AuthorizedAlertData.class));
-        await(whenExecutionState(taker.service, tradeId, TradeInitialized.class));
+        await(take);
+        assertInstanceOf(TradeInitialized.class, taker.saved().trade().getExecution().state());
         verify(taker.backend, times(1)).initTrade(any());
         assertEquals(1, messages.stream().filter(SetupTradeMessage_A.class::isInstance).count());
     }

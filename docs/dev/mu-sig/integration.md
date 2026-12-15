@@ -21,7 +21,7 @@ Decided:
 
 - **V1 is removed before arbitration exists.** V1's arbitration pays nothing out, and from its code the arbitrator
   refuses its request, so no working feature is lost. V1's arbitration code stays the template for V2's, in Git
-  history (for example commit b3eb952f38).
+  history (for example commit bac6dd1d1c).
 - **Step 6 deletes V1's own code.** The classes which V1 and V2 share stay in `bisq.trade.mu_sig`, for example the
   trade messages, the data classes of the backend calls, `MusigGrpcClient`, `MuSigTradeFormatter`, `MuSigTradeUtils`
   and the two selection services `MuSigTraderMediationService` and `MuSigTraderArbitrationService`. The facade loses
@@ -66,7 +66,7 @@ Decided:
 ## Open topics
 
 - **Restore what step 4 hides.** For V2 trades the trade state screen hides or drops these parts. Each comes back
-  with arbitration. The V1 versions are in commit b3eb952f38 (`git show b3eb952f38:<file>`).
+  with arbitration. The V1 versions are in commit bac6dd1d1c (`git show bac6dd1d1c:<file>`).
   - The arbitration banner gets no data. `shouldShowArbitrationBanner` is removed (see Arbitration below).
   - The confirmation popup of a reject with arbitration is removed with `rejectMediationResultAndRequestArbitration`.
     A reject takes effect at once and then shows the warning "no arbitrator available", as in V1 for a trade without
@@ -80,13 +80,16 @@ Decided:
   record, which stays for now.
 - **Activate MuSig again without a restart.** V2 is single-use. After MuSig was deactivated in the settings, a new
   activation fails until the application restarts; V1 could be started again. A failed shutdown cannot be repeated
-  either. Decide whether V2 can start again in the same instance.
+  either. The facade starts the offer service only after the trade service has started, so a failed activation does
+  not publish the user's offers. No message tells the user that a restart is needed: the screens read the setting
+  and show MuSig as activated. Decide whether V2 can start again in the same instance.
 - **Arbitration.** V2 has no arbitration yet, so a rejected mediation result has no next step. It becomes a flow of
   its own, but it is not built yet (see "Build arbitration" in the [todo list](todo.md)). V1 is removed before it.
   The arbitrator's side is in the `support` module and stays.
 - **The shutdown waits at most 5 seconds for V2.** The facade waits for the deactivation timeout of
-  `LifecycleService`. The application has 10 seconds for its whole shutdown. It is not decided whether 5 seconds are
-  enough.
+  `LifecycleService`. If an activation still runs at the shutdown, the facade first waits for it, at most another
+  5 seconds. It does not wait again for a deactivation which ran into its timeout before the shutdown. The
+  application has 10 seconds for its whole shutdown. It is not decided whether 5 seconds are enough.
 - **Classes which V1 and V2 shared.** They stay in `bisq.trade.mu_sig`, for example `MuSigTradeFormatter`,
   `MuSigTradeUtils`, `MusigGrpcClient`, the trade messages, and `MuSigTraderMediationService` and
   `MuSigTraderArbitrationService`, which now only select the mediator and the arbitrator (see Removing V1). The
